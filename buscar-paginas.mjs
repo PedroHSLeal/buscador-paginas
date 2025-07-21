@@ -16,58 +16,49 @@ else {
   linksDb = await fs.readJson("pages/links-db.json");
 }
 
-let savedPages = Object.values(linksDb.saved).map(o => o.url);
-let failedPages = new Set(linksDb.failed.map(l => l.url));
+let savedPages = Object.values(linksDb.saved).map(o => o.sourceUrl);
+let failedPages = new Set([
+  ...linksDb.failed.filter(l => typeof l === "object").map(l => l.sourceUrl),
+  ...linksDb.failed.filter(l => typeof l === "string")
+]);
 
 let pagesToSearch = fileContainingLinks
   .filter(l => l.startsWith("http"))
   .filter(l => !savedPages.includes(l))
   .filter(l => !failedPages.has(l))
 
-if (pagesToSearch.length) {
-  console.log(`There are ${pagesToSearch.length} pages to save...`);
-  pagesToSearch = pagesToSearch.map(l => fetch(l)
-    .then(r => new Promise((resolve, reject) => {
-      try {
-        resolve(r);
-      } catch (error) {
-        reject(l);
-      }
-    })));
+console.log(`There are ${pagesToSearch.length} pages to save...`);
 
-  Promise.allSettled(pagesToSearch).then(results => {
-    results.forEach(async (r) => {
+if (pagesToSearch.length) {
+
+  for (const link of pagesToSearch) {
+    try {
+      console.log(`Fetching ${link}`);
+      const response = await fetch(link);
       const uuid = randomUUID();
 
-      if (r.status == "fulfilled") {
-        let fileName = "";
-        const save = { headers: {}, url: r.value.url };
+      const save = { headers: {}, sourceUrl: link, redirectUrl: response.redirected ? response.url : null };
 
-        for (let [prop, value] of r.value.headers.entries())
-          save.headers[prop] = value;
+      for (let [prop, value] of response.headers.entries())
+        save.headers[prop] = value;
 
-        if (r.value.ok) {
-          linksDb.saved[uuid] = save;
+      if (response.ok) {
+        linksDb.saved[uuid] = save;
 
-          fileName = `pages/saved/${uuid}.html`;
-
-          let v = await r.value.text();
-          await writeFile(fileName, v, { flag: "w+" }, (err) => {
-            if (err) throw err;
-            console.log(`URL ${save.url} saved with UUID ${uuid}`);
-          })
-        }
-        else {
-          linksDb.failed.push(save);
-          console.log(`Something went wrong with ${save.url}. Saving for further analysis...`)
-        }
+        await writeFile(`pages/saved/${uuid}.html`, await response.text(), { flag: "w+" });
+        console.log(`URL ${save.sourceUrl} saved with UUID ${uuid}`);
       }
       else {
-        linksDb.failed.push(r.reason);
+        linksDb.failed.push(save);
+        console.log(`Something went wrong with ${save.sourceUrl}. Saving for further analysis...`)
       }
-    });
-  }).finally(async () => {
-    await fs.outputJson("pages/links-db.json", linksDb);
-    console.log("Bye!")
-  });
+    } catch (error) {
+      linksDb.failed.push(link);
+      console.log(`Something went wrong with ${link}. Saving for further analysis...`)
+    }
+  }
+
+  await fs.outputJson("pages/links-db.json", linksDb);
 }
+
+console.log("Bye!");
