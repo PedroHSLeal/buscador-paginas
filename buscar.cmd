@@ -8,6 +8,8 @@ IF NOT EXIST pages (
 	mkdir pages
 	cd pages
 	mkdir saved
+	mkdir extracted
+  mkdir markdowned
 	cd ..
 )
 

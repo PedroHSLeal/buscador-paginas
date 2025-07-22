@@ -10,6 +10,9 @@
   "license": "ISC",
   "description": "buscar paginas html para leitura offline",
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "jsdom": "^26.1.0",
+    "turndown": "^7.2.0",
     "yoctocolors": "^2.1.1",
     "zx": "^8.6.1"
   }
