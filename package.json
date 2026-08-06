@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "zx index.mjs",
+    "start": "node index.mjs",
     "test": "node --test"
   },
   "keywords": [],
@@ -17,8 +17,6 @@
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
     "jsdom": "^26.1.0",
-    "turndown": "^7.2.0",
-    "yoctocolors": "^2.1.1",
-    "zx": "^8.6.1"
+    "turndown": "^7.2.0"
   }
 }

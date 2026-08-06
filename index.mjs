@@ -1,27 +1,102 @@
-import { bgBlue } from "yoctocolors";
-import { spawn } from "node:child_process";
+#!/usr/bin/env node
 
-main();
+import { helpText, parseConfig, UsageError, versionText } from "./config.mjs";
+import { prepareTargets, runCrawlStage } from "./crawl-stage.mjs";
+import { runConvertStage } from "./convert-stage.mjs";
+import { countByStatus, loadDatabase, saveDatabase } from "./links-db.mjs";
+import { runMigration } from "./migrate.mjs";
+import { ensureWorkspace, workspacePaths } from "./paths.mjs";
+
+/*
+ * Pipeline:
+ *   1. Read the URL list, normalize each URL and drop the ones already known.
+ *   2. Crawl stage: fetch in parallel, writing pages/saved/<key>.html and
+ *      pages/headers/<key>.json.
+ *   3. Convert stage: turn each unconverted saved page into Markdown and
+ *      extracted-article JSON.
+ *
+ * The database is written only from the pools' serialized result collectors, so
+ * there is exactly one writer, with checkpoints every --checkpoint-every items
+ * and atomic replacement on every write.
+ */
+
+await main();
 
 async function main() {
-  console.log(print("BUSCADOR DE PAGINAS"));
+  let config;
 
-  /*
-   * Step-by-step:
-   * 1 - mostrar texto de boas-vindas
-   * 2 - preparar opcoes pra interagir com o programa
-   * - - "--file" aceitando uma string com o novo do arquivo (posso fazer aceitar mais arquivos (mas como farei pra paralelizar esses arquivos?))
-   * - - "--clip" aceitando uma string vindo do clipboard
-   * - - "piping (|)" aceitando uma string via piping
-   * 3 - executar "buscar-paginas.mjs" com o input dos links e salvar o resultado disso
-   * 4 - executar "converter-pagina-para-markdown.mjs", e dependendo dos links-db.json:
-   * - - - pegar os arquivos sem a marcacao { processed: true } e converter pra markdown e extrair o conteudo do arquivo
-   * - - - logar as etapas das funcoes
-   * - - - marcar o arquivo com { processed: true } no links-db.json
-   * */
-  function print(text) {
-    return text.split("").map(c => {
-      return bgBlue(c);
-    }).join("");
+  try {
+    config = parseConfig(process.argv.slice(2));
+  } catch (error) {
+    return fail(error, { withHelp: true });
   }
+
+  if (config.help) {
+    console.log(helpText());
+    return;
+  }
+
+  if (config.version) {
+    console.log(versionText());
+    return;
+  }
+
+  try {
+    const paths = workspacePaths(config.out);
+    await ensureWorkspace(paths);
+
+    if (config.command === "migrate") {
+      await runMigration({ paths, dryRun: config.dryRun, log: console.log });
+      return;
+    }
+
+    await crawl(config, paths);
+  } catch (error) {
+    return fail(error, { withHelp: false });
+  }
+}
+
+async function crawl(config, paths) {
+  const db = await loadDatabase(paths.db);
+  const { targets, unusable, duplicates, alreadyKnown } = await prepareTargets(config.file, db);
+
+  console.log(
+    `${targets.length} new urls to fetch `
+    + `(${alreadyKnown} already known, ${duplicates} duplicates, ${unusable.length} unusable, `
+    + `concurrency ${config.concurrency})`,
+  );
+
+  for (const line of unusable) {
+    console.log(`  unusable url skipped: ${line}`);
+  }
+
+  const crawled = await runCrawlStage({ targets, db, paths, config, log: console.log });
+  await saveDatabase(paths.db, db);
+  console.log(`crawl finished: ${crawled.saved} saved, ${crawled.failed} failed`);
+
+  const converted = await runConvertStage({ db, paths, config, log: console.log });
+  await saveDatabase(paths.db, db);
+  console.log(`conversion finished: ${converted.converted} converted, ${converted.failed} unreadable`);
+
+  const totals = countByStatus(db);
+  console.log(
+    `workspace totals: ${totals.total} urls, ${totals.saved} saved, `
+    + `${totals.failed} failed, ${totals.processed} converted`,
+  );
+}
+
+/**
+ * Reports a failure as one clean line rather than an unhandled rejection dump,
+ * and sets the exit code: 2 for a usage error, 1 for anything else.
+ */
+function fail(error, { withHelp }) {
+  if (error instanceof UsageError) {
+    console.error(`error: ${error.message}\n`);
+    if (withHelp) console.error(helpText());
+    process.exitCode = error.exitCode;
+    return;
+  }
+
+  console.error(`error: ${error.message}`);
+  process.exitCode = 1;
 }

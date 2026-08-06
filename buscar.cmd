@@ -1,20 +1,15 @@
 @echo off
+REM Convenience launcher. The tool now creates its own directories, so this only
+REM forwards arguments and keeps a log. A cross-platform entrypoint is planned.
 
-IF NOT EXIST log.txt (
+if not exist log.txt (
   echo. > log.txt
-  echo arquivo log.txt criado!
-)
-IF NOT EXIST pages (
-	mkdir pages
-	cd pages
-	mkdir saved
-	mkdir extracted
-  mkdir markdowned
-	cd ..
+  echo created log.txt
 )
 
 echo == %date% - %time% >> log.txt
-
 echo.
 
-npm run start -- %1 >> log.txt
+REM %* forwards every argument, not just the first, and 2>&1 keeps errors in the
+REM log instead of discarding them.
+npm start -- %* >> log.txt 2>&1
