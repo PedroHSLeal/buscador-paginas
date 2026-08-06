@@ -55,6 +55,41 @@ test("sanitizeHeaders tolerates missing input", () => {
   assert.deepEqual(sanitizeHeaders(null), {});
 });
 
+test("sanitizeHeaders removes vendor-prefixed cookie headers that carry real cookie data", () => {
+  // Observed in the wild: a middleware header forwarding the request cookie under
+  // a non-standard name, so an exact-name denylist lets the value through.
+  const result = sanitizeHeaders({
+    "content-type": "text/html",
+    "x-middleware-request-cookie": "cursor_anonymous_id=d2a564fc-b9a4-4c56-9",
+    "x-original-set-cookie": "sid=leak",
+    "worker-missing-cookies": "1",
+  });
+
+  assert.deepEqual(result, { "content-type": "text/html" });
+});
+
+test("sanitizeHeaders removes vendor-prefixed authorization headers", () => {
+  const result = sanitizeHeaders({
+    "content-type": "text/html",
+    "x-rebelmouse-authorization": "disabled",
+    "x-amz-authorization": "AWS4-HMAC-SHA256 Credential=SECRET",
+  });
+
+  assert.deepEqual(result, { "content-type": "text/html" });
+});
+
+test("sanitizeHeaders keeps headers that merely mention cookies in their value", () => {
+  const result = sanitizeHeaders({
+    "access-control-expose-headers": "x-dd-b, x-set-cookie",
+    vary: "Cookie",
+  });
+
+  assert.deepEqual(result, {
+    "access-control-expose-headers": "x-dd-b, x-set-cookie",
+    vary: "Cookie",
+  });
+});
+
 test("indexedHeaderFields lifts the fields the database index keeps", () => {
   const fields = indexedHeaderFields({
     "content-type": "text/html; charset=utf-8",

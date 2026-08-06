@@ -25,3 +25,25 @@ test("convertToMarkdown does not retain jsdom internals in its result", async ()
 
   assert.deepEqual(Object.keys(result).sort(), ["article", "markdown", "processed"]);
 });
+
+test("convertToMarkdown stays silent on malformed css instead of dumping stack traces", async () => {
+  // Real pages routinely carry css jsdom cannot parse. Left unconfigured, jsdom
+  // forwards each failure to console.error with a full stack trace, which across
+  // thousands of pages buries the errors that actually matter.
+  const html = `<html><head><style>.a { color: red; } @@@ { }</style></head>`
+    + `<body><article><p>${"Readable sentence for the extractor. ".repeat(40)}</p></article></body></html>`;
+
+  const original = { error: console.error, warn: console.warn, log: console.log };
+  const captured = [];
+  console.error = (...args) => captured.push(args.join(" "));
+  console.warn = (...args) => captured.push(args.join(" "));
+  console.log = (...args) => captured.push(args.join(" "));
+
+  try {
+    await convertToMarkdown(html, "https://example.com/a");
+  } finally {
+    Object.assign(console, original);
+  }
+
+  assert.deepEqual(captured, [], `expected no console output, got: ${captured.join("\n")}`);
+});

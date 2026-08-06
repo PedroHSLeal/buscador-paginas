@@ -15,6 +15,18 @@ const CREDENTIAL_HEADERS = new Set([
 ]);
 
 /**
+ * Substrings that make a header name credential-bearing whatever its prefix.
+ *
+ * An exact-name denylist is not enough in practice: real responses carry cookie
+ * values under vendor names such as `x-middleware-request-cookie`, and tokens
+ * under names such as `x-amz-authorization`. Matching on the name only — never on
+ * the value — keeps headers like `vary: Cookie` and
+ * `access-control-expose-headers: x-set-cookie`, which mention cookies without
+ * containing one.
+ */
+const CREDENTIAL_NAME_PARTS = ["cookie", "authoriz"];
+
+/**
  * Flattens a `Headers` instance into a plain object with lowercased keys.
  *
  * @param {Headers} headers
@@ -44,10 +56,15 @@ export function sanitizeHeaders(headers) {
 
   for (const [key, value] of Object.entries(headers)) {
     const name = key.toLowerCase();
-    if (!CREDENTIAL_HEADERS.has(name)) result[name] = value;
+    if (!isCredentialHeader(name)) result[name] = value;
   }
 
   return result;
+}
+
+function isCredentialHeader(name) {
+  return CREDENTIAL_HEADERS.has(name)
+    || CREDENTIAL_NAME_PARTS.some(part => name.includes(part));
 }
 
 /**
