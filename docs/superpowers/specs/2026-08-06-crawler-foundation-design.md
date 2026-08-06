@@ -15,16 +15,23 @@ The goal is a well-behaved public crawler. That is too much for one spec, so the
 work is split into three sequential slices:
 
 - **Slice 1 (this spec) — Foundation.** Correctness bugs, data model, CLI
-  validation, error visibility, migration of the existing dataset, docs.
+  validation, error visibility, migration of the existing dataset.
 - **Slice 2 — Politeness.** Per-host scheduling and rate limiting, `robots.txt`
   fetch/cache/obey, retry with backoff honouring `Retry-After`, mandatory
   contact information in the User-Agent.
-- **Slice 3 — Distribution.** `bin` entrypoint with `--help`, cross-platform
-  replacement for `buscar.cmd`, CI, semver and release process.
+- **Slice 3 — Distribution.** `bin` entrypoint, cross-platform replacement for
+  `buscar.cmd`, CI, semver and release process, and the user-facing `README.md`.
 
 Slice 2 depends on Slice 1's URL normalization and on `crawl.mjs` returning an
 outcome record that a retry wrapper can sit in front of. Slice 3 is largely
 independent.
+
+The `README.md` is deliberately written last, in Slice 3. Documenting the CLI in
+Slice 1 would mean describing a crawler that ignores `robots.txt` and hammers
+single hosts, then rewriting that document twice as Slices 2 and 3 change the
+option set and the invocation. Writing it once, against the finished surface,
+costs less and never ships a misleading description. Slice 1 therefore leaves the
+existing placeholder `README.md` untouched.
 
 ## Problems being solved
 
@@ -55,7 +62,8 @@ Observed in the current code:
 12. `package.json`: `"main": "index.js"` names a file that does not exist, no
     `type`, no `engines`, an unused `yoctocolors` dependency, and `zx` used only
     for `minimist` and its `fs-extra` re-export.
-13. `README.md` is a broken two-line table with no description.
+13. `README.md` is a broken two-line table with no description. Recorded here for
+    completeness, but fixed in Slice 3, not this slice.
 14. Stale v1 files (`buscar-paginas.mjs`, `seila.js`,
     `converter-pagina-para-markdown.mjs`) are still tracked.
 15. The live dataset is 3997 HTML files with an 8.68 MB `links-db.json`, bloated
@@ -227,7 +235,7 @@ the command: `crawl` (default) or `migrate`.
 | `--user-agent <s>`       | `buscador-paginas/<pkg.version>` | see note below                            |
 | `--checkpoint-every <n>` | `25`                             | positive integer                          |
 | `--dry-run`              | `false`                          | `migrate` only                            |
-| `--help`, `--version`    | —                                |                                           |
+| `--help`, `--version`    | —                                | see below                                 |
 
 `--cwd` is removed. `--file` resolves against `process.cwd()`.
 
@@ -238,11 +246,24 @@ Exit codes: `0` success, `1` unexpected failure, `2` usage error. `main()` is
 wrapped so a thrown error prints one clean line to stderr and sets the exit code
 instead of producing Node's unhandled-rejection dump.
 
+### `--help` carries the documentation burden
+
+Because `README.md` is deferred to Slice 3, `--help` is the only user-facing
+documentation this slice ships, and it must be self-sufficient rather than a bare
+flag list. It states: what the tool does in one line, the two commands, every
+option with its default, where artifacts are written, and the User-Agent contact
+advice below. `--help` and `--version` exit `0`; a usage error prints the same
+text to stderr and exits `2`.
+
+A test asserts `--help` mentions every option key defined in `config.mjs`, so a
+future option cannot be added without being documented.
+
 ### User-Agent caveat
 
 `buscador-paginas/<version>` is honest but carries no contact address, which is
-half of what "well-behaved" means. The README documents passing `--user-agent`
-with a contact URL. Slice 2 makes contact information mandatory.
+half of what "well-behaved" means. `--help` advises passing `--user-agent` with a
+contact URL, and Slice 3's README repeats it. Slice 2 makes contact information
+mandatory.
 
 ## Fetch hardening
 
@@ -330,7 +351,7 @@ Node's built-in test runner. No new dependencies.
   preserved trailing slash, preserved query order, rejected schemes, unparseable
   input. Plus `urlKey` stability and length.
 - `config.mjs` — defaults, every rejection path, unknown-flag usage error,
-  missing `--file`.
+  missing `--file`, and `--help` text listing every defined option.
 - `links-db.mjs` — v2 readers and mutators, version guard for absent, current and
   unknown versions.
 - `pool.mjs` — the 5 existing tests, plus lane clamping (proving the zero-lane
@@ -356,22 +377,22 @@ Node's built-in test runner. No new dependencies.
   and redirects stderr as well as stdout. A cross-platform entrypoint is Slice 3.
 - Add `log.txt` to `.gitignore`.
 
-## README
+## Documentation
 
-Replacing the two-line broken table:
+No `README.md` work in this slice; it is written once in Slice 3 against the
+finished CLI surface. See the rationale in Context.
 
-- What the tool does and what it produces.
-- Requirements and installation.
-- Quickstart.
-- Full CLI reference.
-- Workspace layout and the v2 schema.
-- The `migrate` command.
-- A crawler-etiquette section stating plainly that `robots.txt` support and
-  per-host rate limiting are **not yet implemented**, and that `--user-agent`
-  should carry a contact address.
-- Development and test instructions.
+To keep the deferral from becoming a silent gap, Slice 1 does record the
+information Slice 3's README will need, in places that stay correct on their own:
 
-The README must not overclaim politeness that only arrives in Slice 2.
+- `config.mjs` carries the option table as the single source of truth for names,
+  defaults and validation rules, so Slice 3 transcribes rather than rediscovers it.
+- `migrate` prints what it did, including the backup-deletion reminder, so the
+  procedure is discoverable without prose.
+- This spec documents the v2 schema and workspace layout.
+
+Slice 3's README must state plainly whatever politeness guarantees do not exist at
+that point, and must not overclaim.
 
 ## Out of scope
 
@@ -380,7 +401,10 @@ with backoff, `Retry-After` handling, mandatory contact in the User-Agent,
 conditional revalidation using the stored `etag`/`lastModified`.
 
 Deferred to Slice 3: `bin` entrypoint, cross-platform launcher, CI, release
-process.
+process, and `README.md`.
+
+`--help` is **not** deferred. With the README moved to Slice 3, `--help` is the
+only user-facing documentation this slice ships, so it has to stand alone.
 
 ## Success criteria
 
@@ -398,3 +422,6 @@ process.
 6. `npm ls` shows only `@mozilla/readability`, `turndown` and `jsdom` as direct
    dependencies.
 7. Re-running a crawl over the same URL list creates no new files.
+8. `node index.mjs --help` documents every option `config.mjs` defines, and states
+   the User-Agent contact advice. `README.md` is deliberately unchanged by this
+   slice.
