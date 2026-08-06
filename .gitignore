@@ -1,4 +1,3 @@
-node_modules/
-pages/
-log.txt 
-links* 
+node_modules
+pages
+log.txt

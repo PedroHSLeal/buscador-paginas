@@ -1,14 +1,19 @@
 {
   "name": "buscador-paginas",
   "version": "1.0.0",
-  "main": "index.js",
+  "description": "Fetch web pages for offline reading and convert them to Markdown",
+  "main": "index.mjs",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "start": "zx buscar-paginas.mjs"
+    "start": "zx index.mjs",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "buscar paginas html para leitura offline",
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
     "jsdom": "^26.1.0",
