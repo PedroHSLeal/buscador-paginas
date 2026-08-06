@@ -11,6 +11,7 @@ import { urlKey } from "./url.mjs";
 import { withTempDir, withServer, readableHtml } from "./fixtures.mjs";
 
 const run = promisify(execFile);
+const UA = "e2e-test/1.0 (+https://example.com/bot)";
 const ENTRY = new URL("./index.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 
 /** Runs the CLI, resolving with { code, stdout, stderr } instead of throwing. */
@@ -70,6 +71,7 @@ test("a missing url list exits 1 with a clean message and no stack trace", async
     const { code, stderr } = await cli([
       "--file", join(dir, "nope.txt"),
       "--out", join(dir, "ws"),
+      "--user-agent", UA,
     ]);
 
     assert.equal(code, 1);
@@ -93,8 +95,9 @@ test("crawl creates the workspace and runs both stages end to end", async () => 
         "--file", listFile,
         "--out", out,
         "--concurrency", "2",
-        "--user-agent", "e2e-test/1.0",
+        "--user-agent", UA,
       ]);
+
 
       assert.equal(code, 0, `expected success, got: ${stdout}`);
 
@@ -123,7 +126,7 @@ test("crawl is idempotent: a second run over the same list adds no files", async
     }, async (base) => {
       const listFile = join(dir, "urls.txt");
       await writeFile(listFile, `${base}/a\n`);
-      const args = ["--file", listFile, "--out", out];
+      const args = ["--file", listFile, "--out", out, "--user-agent", UA];
 
       await cli(args);
       const paths = workspacePaths(out);
@@ -143,7 +146,7 @@ test("crawl reports urls that could not be used", async () => {
     const listFile = join(dir, "urls.txt");
     await writeFile(listFile, "not a url\nftp://example.com/x\n");
 
-    const { code, stdout } = await cli(["--file", listFile, "--out", join(dir, "ws")]);
+    const { code, stdout } = await cli(["--file", listFile, "--out", join(dir, "ws"), "--user-agent", UA]);
 
     assert.equal(code, 0);
     assert.match(stdout, /2 unusable/i);
@@ -161,14 +164,87 @@ test("crawl refuses a version 1 database and points at the migrate command", asy
     const listFile = join(dir, "urls.txt");
     await writeFile(listFile, "https://example.com/a\n");
 
-    const { code, stderr } = await cli(["--file", listFile, "--out", out]);
+    const { code, stderr } = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
 
     assert.equal(code, 1);
     assert.match(stderr, /migrate/);
   });
 });
 
+test("crawl obeys robots.txt end to end and reports what it skipped", async () => {
+  await withTempDir(async (dir) => {
+    const out = join(dir, "ws");
+    const requested = [];
+
+    await withServer((req, res) => {
+      requested.push(req.url);
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\nDisallow: /private/\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readableHtml("Allowed"));
+    }, async (base) => {
+      const listFile = join(dir, "urls.txt");
+      await writeFile(listFile, `${base}/open\n${base}/private/secret\n`);
+
+      const { code, stdout } = await cli([
+        "--file", listFile, "--out", out, "--user-agent", UA,
+      ]);
+
+      assert.equal(code, 0, stdout);
+      assert.match(stdout, /1 skipped by robots\.txt/);
+      assert.ok(
+        !requested.includes("/private/secret"),
+        `disallowed url must never be requested, saw ${JSON.stringify(requested)}`,
+      );
+
+      const db = await loadDatabase(workspacePaths(out).db);
+      assert.equal(db.entries[urlKey(`${base}/private/secret`)].status, "skipped");
+      assert.equal(db.entries[urlKey(`${base}/open`)].status, "saved");
+    });
+  });
+});
+
+test("crawl refuses a user agent with no contact address", async () => {
+  await withTempDir(async (dir) => {
+    const listFile = join(dir, "urls.txt");
+    await writeFile(listFile, "https://example.com/a\n");
+
+    const { code, stderr } = await cli([
+      "--file", listFile, "--out", join(dir, "ws"), "--user-agent", "anonbot/1.0",
+    ]);
+
+    assert.equal(code, 2);
+    assert.match(stderr, /contact/i);
+  });
+});
+
+test("crawl skips a host whose robots.txt cannot be read", async () => {
+  await withTempDir(async (dir) => {
+    const out = join(dir, "ws");
+    const requested = [];
+
+    await withServer((req, res) => {
+      requested.push(req.url);
+      res.writeHead(req.url === "/robots.txt" ? 503 : 200, { "content-type": "text/html" });
+      res.end(req.url === "/robots.txt" ? "down" : readableHtml());
+    }, async (base) => {
+      const listFile = join(dir, "urls.txt");
+      await writeFile(listFile, `${base}/a\n`);
+
+      const { code, stdout } = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
+
+      assert.equal(code, 0, stdout);
+      assert.match(stdout, /1 skipped by robots\.txt/);
+      assert.ok(!requested.includes("/a"), "must not crawl when robots.txt is unreadable");
+    });
+  });
+});
+
 test("migrate --dry-run reports without modifying the workspace", async () => {
+
   await withTempDir(async (dir) => {
     const out = join(dir, "ws");
     const paths = workspacePaths(out);
@@ -211,7 +287,7 @@ test("migrate upgrades the workspace and a following crawl works", async () => {
 
     const listFile = join(dir, "urls.txt");
     await writeFile(listFile, "https://example.com/a\n");
-    const crawled = await cli(["--file", listFile, "--out", out]);
+    const crawled = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
 
     assert.equal(crawled.code, 0);
     assert.match(crawled.stdout, /0 new/i);

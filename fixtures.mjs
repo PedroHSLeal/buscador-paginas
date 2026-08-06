@@ -56,3 +56,25 @@ export function readableHtml(title = "Test Article") {
     + `<article><h1>${title}</h1><p>${paragraph}</p></article>`
     + `</body></html>`;
 }
+
+/**
+ * Wraps a request handler so `/robots.txt` is answered explicitly, since the
+ * crawler now refuses any host whose robots.txt it cannot read.
+ *
+ * @param {http.RequestListener} handler handles everything except /robots.txt
+ * @param {string} [robotsBody] defaults to permitting everything
+ */
+export function withRobots(handler, robotsBody = "User-agent: *\n") {
+  return (req, res) => {
+    if (req.url === "/robots.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(robotsBody);
+      return;
+    }
+
+    handler(req, res);
+  };
+}
+
+/** A user agent carrying contact details, as the crawler now requires. */
+export const TEST_USER_AGENT = "test-agent/1.0 (+https://example.com/bot)";

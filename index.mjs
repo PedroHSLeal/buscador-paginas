@@ -72,7 +72,10 @@ async function crawl(config, paths) {
 
   const crawled = await runCrawlStage({ targets, db, paths, config, log: console.log });
   await saveDatabase(paths.db, db);
-  console.log(`crawl finished: ${crawled.saved} saved, ${crawled.failed} failed`);
+  console.log(
+    `crawl finished: ${crawled.saved} saved, ${crawled.failed} failed, `
+    + `${crawled.skipped} skipped by robots.txt`,
+  );
 
   const converted = await runConvertStage({ db, paths, config, log: console.log });
   await saveDatabase(paths.db, db);
@@ -81,7 +84,7 @@ async function crawl(config, paths) {
   const totals = countByStatus(db);
   console.log(
     `workspace totals: ${totals.total} urls, ${totals.saved} saved, `
-    + `${totals.failed} failed, ${totals.processed} converted`,
+    + `${totals.failed} failed, ${totals.skipped} skipped, ${totals.processed} converted`,
   );
 }
 

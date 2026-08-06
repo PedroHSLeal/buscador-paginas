@@ -183,11 +183,21 @@ test("markProcessed reports a missing entry instead of throwing", () => {
   assert.equal(markProcessed(db, "ghost", true), false);
 });
 
-test("countByStatus counts saved, failed and converted entries", () => {
+test("countByStatus counts saved, failed, skipped and converted entries", () => {
   const db = emptyDatabase();
   putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved", processed: true }));
   putEntry(db, "b", makeEntry({ url: "https://x.com/2", status: "saved" }));
   putEntry(db, "c", makeEntry({ url: "https://x.com/3", status: "failed" }));
+  putEntry(db, "d", makeEntry({ url: "https://x.com/4", status: "skipped" }));
 
-  assert.deepEqual(countByStatus(db), { total: 3, saved: 2, failed: 1, processed: 1 });
+  assert.deepEqual(countByStatus(db), {
+    total: 4, saved: 2, failed: 1, skipped: 1, processed: 1,
+  });
+});
+
+test("entriesToConvert ignores entries skipped by robots.txt", () => {
+  const db = emptyDatabase();
+  putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "skipped" }));
+
+  assert.deepEqual(entriesToConvert(db), []);
 });

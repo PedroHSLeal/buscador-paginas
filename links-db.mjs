@@ -25,7 +25,8 @@ export function emptyDatabase() {
  *
  * @param {object} fields
  * @param {string} fields.url normalized URL, the identity of this entry
- * @param {"saved"|"failed"} fields.status
+ * @param {"saved"|"failed"|"skipped"} fields.status `skipped` means robots.txt
+ *   did not permit the fetch, which is not the same as a failure
  */
 export function makeEntry({
   url,
@@ -162,12 +163,13 @@ export function markProcessed(db, key, processed) {
 }
 
 export function countByStatus(db) {
-  const counts = { total: 0, saved: 0, failed: 0, processed: 0 };
+  const counts = { total: 0, saved: 0, failed: 0, skipped: 0, processed: 0 };
 
   for (const entry of Object.values(db.entries)) {
     counts.total++;
     if (entry.status === "saved") counts.saved++;
     if (entry.status === "failed") counts.failed++;
+    if (entry.status === "skipped") counts.skipped++;
     if (entry.processed) counts.processed++;
   }
 
