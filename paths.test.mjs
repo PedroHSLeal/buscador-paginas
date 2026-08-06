@@ -26,14 +26,6 @@ test("workspacePaths builds per-key artifact paths", () => {
   assert.equal(paths.extractedFile("abc"), join("/tmp/ws", "extracted", "abc.json"));
 });
 
-test("backupFile embeds a filesystem-safe timestamp", () => {
-  const paths = workspacePaths("/tmp/ws");
-  const backup = paths.backupFile(new Date("2026-08-06T16:22:38.000Z"));
-
-  assert.equal(backup, join("/tmp/ws", "links-db.backup-2026-08-06T16-22-38-000Z.json"));
-  assert.doesNotMatch(backup.replace(/^[A-Za-z]:/, ""), /:/);
-});
-
 test("ensureWorkspace creates every directory", async () => {
   await withTempDir(async (dir) => {
     const paths = workspacePaths(join(dir, "ws"));

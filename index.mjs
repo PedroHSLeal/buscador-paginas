@@ -4,7 +4,6 @@ import { helpText, parseConfig, UsageError, versionText } from "./config.mjs";
 import { prepareTargets, runCrawlStage } from "./crawl-stage.mjs";
 import { runConvertStage } from "./convert-stage.mjs";
 import { countByStatus, loadDatabase, saveDatabase } from "./links-db.mjs";
-import { runMigration } from "./migrate.mjs";
 import { ensureWorkspace, workspacePaths } from "./paths.mjs";
 
 /*
@@ -44,11 +43,6 @@ async function main() {
   try {
     const paths = workspacePaths(config.out);
     await ensureWorkspace(paths);
-
-    if (config.command === "migrate") {
-      await runMigration({ paths, dryRun: config.dryRun, log: console.log });
-      return;
-    }
 
     await crawl(config, paths);
   } catch (error) {

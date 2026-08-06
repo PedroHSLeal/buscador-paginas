@@ -30,13 +30,6 @@ export function workspacePaths(outDir) {
     headersFile: (key) => join(headers, `${key}.json`),
     markdownFile: (key) => join(markdowned, `${key}.md`),
     extractedFile: (key) => join(extracted, `${key}.json`),
-
-    /**
-     * Timestamped so a backup can never clobber a previous one. Colons are
-     * replaced because they are illegal in Windows filenames.
-     */
-    backupFile: (date = new Date()) =>
-      join(root, `links-db.backup-${date.toISOString().replace(/[:.]/g, "-")}.json`),
   };
 }
 

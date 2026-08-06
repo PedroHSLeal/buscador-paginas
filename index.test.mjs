@@ -153,7 +153,7 @@ test("crawl reports urls that could not be used", async () => {
   });
 });
 
-test("crawl refuses a version 1 database and points at the migrate command", async () => {
+test("crawl refuses a database it does not understand rather than corrupting it", async () => {
   await withTempDir(async (dir) => {
     const out = join(dir, "ws");
     const paths = workspacePaths(out);
@@ -167,9 +167,11 @@ test("crawl refuses a version 1 database and points at the migrate command", asy
     const { code, stderr } = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
 
     assert.equal(code, 1);
-    assert.match(stderr, /migrate/);
+    assert.match(stderr, /cannot be read/);
+    assert.match(stderr, /--out|delete/i, "it must say how to proceed");
   });
 });
+
 
 test("crawl obeys robots.txt end to end and reports what it skipped", async () => {
   await withTempDir(async (dir) => {
@@ -240,56 +242,5 @@ test("crawl skips a host whose robots.txt cannot be read", async () => {
       assert.match(stdout, /1 skipped by robots\.txt/);
       assert.ok(!requested.includes("/a"), "must not crawl when robots.txt is unreadable");
     });
-  });
-});
-
-test("migrate --dry-run reports without modifying the workspace", async () => {
-
-  await withTempDir(async (dir) => {
-    const out = join(dir, "ws");
-    const paths = workspacePaths(out);
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(paths.saved, { recursive: true });
-    await writeFile(paths.db, JSON.stringify({
-      saved: { "uuid-1": { sourceUrl: "https://example.com/a" } },
-      failed: [],
-    }));
-    await writeFile(join(paths.saved, "uuid-1.html"), "<p>a</p>");
-    const before = await readFile(paths.db, "utf8");
-
-    const { code, stdout } = await cli(["migrate", "--out", out, "--dry-run"]);
-
-    assert.equal(code, 0);
-    assert.match(stdout, /dry run/i);
-    assert.equal(await readFile(paths.db, "utf8"), before);
-  });
-});
-
-test("migrate upgrades the workspace and a following crawl works", async () => {
-  await withTempDir(async (dir) => {
-    const out = join(dir, "ws");
-    const paths = workspacePaths(out);
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(paths.saved, { recursive: true });
-    await writeFile(paths.db, JSON.stringify({
-      saved: { "uuid-1": { sourceUrl: "https://example.com/a", processed: true } },
-      failed: ["https://example.com/b"],
-    }));
-    await writeFile(join(paths.saved, "uuid-1.html"), "<p>a</p>");
-
-    const migrated = await cli(["migrate", "--out", out]);
-    assert.equal(migrated.code, 0, migrated.stderr);
-    assert.match(migrated.stdout, /delete/i);
-
-    const db = await loadDatabase(paths.db);
-    assert.equal(db.version, 2);
-    assert.equal(Object.keys(db.entries).length, 2);
-
-    const listFile = join(dir, "urls.txt");
-    await writeFile(listFile, "https://example.com/a\n");
-    const crawled = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
-
-    assert.equal(crawled.code, 0);
-    assert.match(crawled.stdout, /0 new/i);
   });
 });

@@ -1,7 +1,23 @@
 # Slice 1 — Crawler Foundation
 
 Date: 2026-08-06
-Status: approved
+Status: **partly superseded — kept as a historical record**
+
+> **This document no longer describes the shipped code.** Two things changed after
+> it was approved:
+>
+> 1. **The migration was removed.** Everything below about `migrate`, the version 1
+>    to version 2 conversion, artifact renaming, collision resolution and the
+>    timestamped backup describes code that has been deleted. There is no migration
+>    path: a database in an older format is rejected, and the workspace is recreated
+>    from scratch. See "Older workspaces are not upgraded" in `README.md`.
+> 2. **Politeness shipped.** The "Out of scope" section defers `robots.txt`,
+>    per-host rate limiting and retry with backoff to a later slice. All of those
+>    are now implemented in `robots.mjs`, `scheduler.mjs` and `retry.mjs`.
+>
+> `README.md` is the accurate description of current behaviour. This file is kept
+> only to record why the data model and module boundaries are shaped the way they
+> are.
 
 ## Context
 

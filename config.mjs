@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
-const COMMANDS = new Set(["crawl", "migrate"]);
+const COMMANDS = new Set(["crawl"]);
 const DEFAULT_COMMAND = "crawl";
 
 /**
@@ -15,7 +15,7 @@ const DEFAULT_COMMAND = "crawl";
 const OPTIONS = {
   file: {
     type: "string",
-    describe: "File containing one URL per line. Required for `crawl`.",
+    describe: "File containing one URL per line. Required.",
     placeholder: "<path>",
   },
   out: {
@@ -74,12 +74,6 @@ const OPTIONS = {
     describe: "Write the database to disk every N processed items.",
     placeholder: "<n>",
   },
-  "dry-run": {
-    type: "boolean",
-    default: false,
-    describe: "For `migrate`: report what would change and write nothing.",
-    placeholder: "",
-  },
   help: {
     type: "boolean",
     short: "h",
@@ -116,8 +110,8 @@ export class UsageError extends Error {
  *
  * @param {string[]} argv arguments after the script name
  * @returns {{command: string, file: string|undefined, out: string, concurrency: number,
- *   timeout: number, maxBytes: number, userAgent: string, checkpointEvery: number,
- *   dryRun: boolean, help: boolean, version: boolean}}
+ *   timeout: number, maxBytes: number, userAgent: string, perHostDelay: number,
+ *   maxRetries: number, checkpointEvery: number, help: boolean, version: boolean}}
  * @throws {UsageError}
  */
 export function parseConfig(argv) {
@@ -164,7 +158,6 @@ export function parseConfig(argv) {
     perHostDelay: nonNegativeInteger("per-host-delay", values["per-host-delay"]),
     maxRetries: nonNegativeInteger("max-retries", values["max-retries"]),
     checkpointEvery: positiveInteger("checkpoint-every", values["checkpoint-every"]),
-    dryRun: values["dry-run"] ?? false,
     help,
     version,
   };
@@ -223,8 +216,8 @@ export function versionText() {
 
 /**
  * Self-sufficient help. Until the README lands, this is the only user-facing
- * documentation the tool ships, so it states what the tool does, both commands,
- * every option, where artifacts go, and what politeness is missing.
+ * documentation the tool ships, so it states what the tool does, every option,
+ * where artifacts go, and what politeness is applied.
  *
  * @returns {string}
  */
@@ -245,13 +238,11 @@ export function helpText() {
   return `${pkg.name} ${pkg.version} - ${pkg.description}
 
 USAGE
-  node index.mjs [command] [options]
+  node index.mjs [options]
 
-COMMANDS
-  crawl     Fetch every URL in --file, save the HTML, then convert each saved
-            page to Markdown and extracted-article JSON. This is the default.
-  migrate   Upgrade a version 1 workspace to the current format. Run this once
-            before crawling if the database predates the current version.
+WHAT IT DOES
+  Fetches every URL in --file, saves the HTML, then converts each saved page to
+  Markdown and extracted-article JSON.
 
 OPTIONS
 ${optionLines}

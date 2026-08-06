@@ -8,7 +8,6 @@ import {
   DatabaseVersionError,
   emptyDatabase,
   loadDatabase,
-  readRawDatabase,
   saveDatabase,
   makeEntry,
   hasEntry,
@@ -73,13 +72,13 @@ test("loadDatabase round-trips a saved database", async () => {
   });
 });
 
-test("loadDatabase refuses a version 1 database and names the migrate command", async () => {
+test("loadDatabase refuses a database predating the current format", async () => {
   await withTempDir(async (dir) => {
     const dbPath = join(dir, "links-db.json");
     await writeFile(dbPath, JSON.stringify({ saved: { u1: { sourceUrl: "https://x.com/a" } }, failed: [] }));
 
     await assert.rejects(() => loadDatabase(dbPath), DatabaseVersionError);
-    await assert.rejects(() => loadDatabase(dbPath), /migrate/);
+    await assert.rejects(() => loadDatabase(dbPath), /cannot be read/);
   });
 });
 
@@ -122,22 +121,6 @@ test("saveDatabase overwrites an existing database", async () => {
     await saveDatabase(dbPath, db);
 
     assert.deepEqual(await loadDatabase(dbPath), db);
-  });
-});
-
-test("readRawDatabase returns the parsed file without a version check", async () => {
-  await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    const v1 = { saved: { u1: { sourceUrl: "https://x.com/a" } }, failed: [] };
-    await writeFile(dbPath, JSON.stringify(v1));
-
-    assert.deepEqual(await readRawDatabase(dbPath), v1);
-  });
-});
-
-test("readRawDatabase returns null when the file is absent", async () => {
-  await withTempDir(async (dir) => {
-    assert.equal(await readRawDatabase(join(dir, "nope.json")), null);
   });
 });
 

@@ -57,18 +57,11 @@ node index.mjs [command] [options]
 Run `node index.mjs --help` for the authoritative list; it is generated from the
 same option table the parser uses, so it cannot drift out of date.
 
-### Commands
-
-| Command   | Description |
-| --------- | ----------- |
-| `crawl`   | Fetch every URL in `--file`, then convert each saved page. The default. |
-| `migrate` | Upgrade a version 1 workspace to the current format. See [Migrating](#migrating-an-older-workspace). |
-
 ### Options
 
 | Option | Default | Description |
 | ------ | ------- | ----------- |
-| `--file <path>` | — | File with one URL per line. Required for `crawl`. |
+| `--file <path>` | — | File with one URL per line. Required. |
 | `--out <dir>` | `pages` | Workspace directory for the database and all artifacts. |
 | `--concurrency <n>` | `8` | Maximum requests in flight, across all hosts. |
 | `--timeout <ms>` | `30000` | Per-request timeout. |
@@ -77,7 +70,6 @@ same option table the parser uses, so it cannot drift out of date.
 | `--per-host-delay <ms>` | `1000` | Minimum gap between requests to one host. |
 | `--max-retries <n>` | `3` | Retry attempts for timeouts, 429 and 5xx. |
 | `--checkpoint-every <n>` | `25` | Write the database to disk every N processed items. |
-| `--dry-run` | off | For `migrate`: report what would change and write nothing. |
 | `--help`, `-h` | — | Show help and exit. |
 | `--version` | — | Print the version and exit. |
 
@@ -208,45 +200,22 @@ Re-running with the same URL list is safe and does nothing:
 A URL already in the database — saved, failed or skipped — is not fetched again.
 To retry something, remove its entry from `links-db.json`.
 
-## Migrating an older workspace
+## Older workspaces are not upgraded
 
-Version 1 workspaces used random UUIDs for filenames, split the index into
-`saved` and `failed`, and stored full response headers inline including session
-cookies. `migrate` converts such a workspace to the current format.
+There is no migration path. If `links-db.json` is not the current format, the tool
+refuses to touch it rather than risk corrupting it:
 
-Always look first:
+```
+error: links-db.json predates the current format and cannot be read. Point --out
+at a new directory, or delete the workspace to start over.
+```
+
+Point `--out` at a fresh directory, or delete the old workspace and crawl again.
+Recovering the URL list from an old database before deleting it:
 
 ```sh
-node index.mjs migrate --out pages --dry-run
+node -e "const d=JSON.parse(require('fs').readFileSync('pages/links-db.json','utf8'));const u=[...Object.values(d.entries??d.saved??{}).map(e=>e.sourceUrl??e.url),...(d.failed??[]).map(f=>typeof f==='string'?f:f.sourceUrl)].filter(Boolean);require('fs').writeFileSync('urls.txt',[...new Set(u)].join('\n')+'\n');console.log(new Set(u).size+' urls written to urls.txt')"
 ```
-
-```
-dry run: would migrate 4223 entries (3986 saved, 237 failed)
-  resolved 12 url collisions between duplicate crawls
-```
-
-Then do it:
-
-```sh
-node index.mjs migrate --out pages
-```
-
-The migration re-keys every entry by URL hash, renames the artifacts to match,
-moves headers into `headers/` with credentials stripped, and resolves collisions
-where the same URL was crawled under two UUIDs — keeping the copy that still has
-its HTML, preferring the most recently written.
-
-It is safe to re-run: an already-current database is reported and left alone. If
-it is interrupted after renaming files but before writing the database, running it
-again resumes.
-
-A timestamped backup of the original database is written first, for example
-`links-db.backup-2026-08-06T18-43-38-643Z.json`. **That backup is a faithful copy
-and still contains any cookies the old database held.** `migrate` prints a
-reminder; delete it once you have checked the result.
-
-`crawl` refuses to run against a version 1 database rather than corrupting it,
-and tells you to migrate.
 
 ## How it works
 
@@ -280,7 +249,6 @@ bounded worker pool.
 | `crawl-stage.mjs` | Drives the crawl: robots, scheduling, retries, persistence, checkpoints. |
 | `convert-to-markdown.mjs` | HTML to article plus Markdown. |
 | `convert-stage.mjs` | Drives the conversion and checkpoints progress. |
-| `migrate.mjs` | Version 1 to version 2 migration. |
 
 Dependencies point one way only, from `index` through the stages to the leaves.
 No module imports a stage, and `url`, `headers`, `retry`, `scheduler`, `pool`,

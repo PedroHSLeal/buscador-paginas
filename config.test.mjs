@@ -14,8 +14,8 @@ test("parseConfig defaults to the crawl command", () => {
 
 test("parseConfig accepts an explicit command positional", () => {
   assert.equal(parseConfig(["crawl", "--file", "urls.txt", "--user-agent", UA]).command, "crawl");
-  assert.equal(parseConfig(["migrate"]).command, "migrate");
 });
+
 
 test("parseConfig rejects an unknown command", () => {
   assert.throws(() => parseConfig(["frobnicate"]), UsageError);
@@ -23,7 +23,7 @@ test("parseConfig rejects an unknown command", () => {
 });
 
 test("parseConfig rejects more than one positional", () => {
-  assert.throws(() => parseConfig(["crawl", "migrate"]), UsageError);
+  assert.throws(() => parseConfig(["crawl", "crawl"]), UsageError);
 });
 
 test("parseConfig applies documented defaults", () => {
@@ -34,7 +34,6 @@ test("parseConfig applies documented defaults", () => {
   assert.equal(config.timeout, 30000);
   assert.equal(config.maxBytes, 10485760);
   assert.equal(config.checkpointEvery, 25);
-  assert.equal(config.dryRun, false);
   assert.equal(config.perHostDelay, 1000);
   assert.equal(config.maxRetries, 3);
 });
@@ -100,9 +99,6 @@ test("parseConfig requires --file for crawl", () => {
   assert.throws(() => parseConfig([]), /--file/);
 });
 
-test("parseConfig does not require --file for migrate", () => {
-  assert.doesNotThrow(() => parseConfig(["migrate"]));
-});
 
 test("parseConfig does not require --file when help or version is requested", () => {
   assert.equal(parseConfig(["--help"]).help, true);
@@ -116,9 +112,6 @@ test("parseConfig accepts an explicit user agent", () => {
   assert.equal(config.userAgent, "mybot/1.0 (+me@example.com)");
 });
 
-test("parseConfig reads --dry-run", () => {
-  assert.equal(parseConfig(["migrate", "--dry-run"]).dryRun, true);
-});
 
 test("parseConfig rejects a user agent with no contact address", () => {
   // A crawler that cannot be contacted is not well behaved, so the default
@@ -143,8 +136,7 @@ test("parseConfig accepts a user agent carrying an email address", () => {
   );
 });
 
-test("parseConfig does not demand a contact address for migrate, help or version", () => {
-  assert.doesNotThrow(() => parseConfig(["migrate"]));
+test("parseConfig does not demand a contact address for help or version", () => {
   assert.doesNotThrow(() => parseConfig(["--help"]));
   assert.doesNotThrow(() => parseConfig(["--version"]));
 });
@@ -195,12 +187,12 @@ test("helpText documents every option the parser accepts", () => {
   }
 });
 
-test("helpText documents both commands and where artifacts are written", () => {
+test("helpText documents what the tool does and where artifacts are written", () => {
   const help = helpText();
 
-  assert.match(help, /crawl/);
-  assert.match(help, /migrate/);
+  assert.match(help, /Fetches every URL/);
   assert.match(help, /saved/);
+
   assert.match(help, /markdowned/);
   assert.match(help, /extracted/);
 });

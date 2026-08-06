@@ -1,7 +1,7 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 
-/** Current on-disk format. A database without a `version` field is version 1. */
+/** Current on-disk format. Older databases are rejected rather than upgraded. */
 export const DB_VERSION = 2;
 
 /** The database on disk is not a format this build understands. */
@@ -59,9 +59,10 @@ export function makeEntry({
 /**
  * Loads the database, creating an empty one if the file does not exist.
  *
- * Refuses to open any format other than the current one. Silently accepting a
- * version 1 database would let a crawl write version 2 entries beside version 1
- * ones and corrupt both.
+ * Refuses to open any format other than the current one. Silently accepting an
+ * older database would let a crawl write current entries beside incompatible ones
+ * and corrupt both. There is no migration path: point `--out` at a fresh
+ * directory, or delete the old workspace and crawl again.
  *
  * @param {string} dbPath
  * @throws {DatabaseVersionError}
@@ -77,7 +78,8 @@ export async function loadDatabase(dbPath) {
 
   if (raw.version === undefined) {
     throw new DatabaseVersionError(
-      `${basename(dbPath)} is in the version 1 format. Run \`node index.mjs migrate\` to upgrade it.`,
+      `${basename(dbPath)} predates the current format and cannot be read. `
+      + `Point --out at a new directory, or delete the workspace to start over.`,
     );
   }
 
@@ -91,13 +93,13 @@ export async function loadDatabase(dbPath) {
 }
 
 /**
- * Reads and parses the database file with no version check, for the migration to
- * use. Returns null when the file does not exist.
+ * Reads and parses the database file with no version check, so `loadDatabase` can
+ * inspect the version before deciding whether to accept it.
  *
  * @param {string} dbPath
- * @returns {Promise<object|null>}
+ * @returns {Promise<object|null>} null when the file does not exist
  */
-export async function readRawDatabase(dbPath) {
+async function readRawDatabase(dbPath) {
   let text;
   try {
     text = await readFile(dbPath, "utf8");
