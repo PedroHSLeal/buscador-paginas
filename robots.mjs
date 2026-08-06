@@ -24,28 +24,34 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
   return {
     /**
      * @param {string} rawUrl
-     * @returns {Promise<{allowed: boolean, crawlDelay: number|null, reason: string|null}>}
+     * @returns {Promise<{allowed: boolean, crawlDelay: number|null, reason: string|null,
+     *   fetched: boolean}>} `fetched` is true only when this call had to request
+     *   robots.txt, which lets the caller decide whether any load was added
      */
     async check(rawUrl) {
       let url;
       try {
         url = new URL(rawUrl);
       } catch {
-        return deny("url could not be parsed");
+        return deny("url could not be parsed", false);
       }
 
+      const cached = byOrigin.has(url.origin);
       const { parser, reason } = await load(url.origin);
+      const fetched = !cached;
 
       // No parser means robots.txt could not be read. Refusing is the only safe
       // reading: we have no permission to assume permission.
-      if (!parser) return deny(reason);
+      if (!parser) return deny(reason, fetched);
 
       // robots-parser returns undefined for a url outside the robots.txt origin,
       // which must never be mistaken for permission.
       const allowed = parser.isAllowed(url.href, userAgent);
-      if (allowed === undefined) return deny("url does not belong to this robots.txt origin");
+      if (allowed === undefined) {
+        return deny("url does not belong to this robots.txt origin", fetched);
+      }
 
-      if (!allowed) return deny("disallowed by robots.txt");
+      if (!allowed) return deny("disallowed by robots.txt", fetched);
 
       const seconds = parser.getCrawlDelay(userAgent);
 
@@ -53,6 +59,7 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
         allowed: true,
         crawlDelay: typeof seconds === "number" ? Math.round(seconds * 1000) : null,
         reason: null,
+        fetched,
       };
     },
   };
@@ -141,6 +148,6 @@ async function cancel(response) {
   }
 }
 
-function deny(reason) {
-  return { allowed: false, crawlDelay: null, reason };
+function deny(reason, fetched = false) {
+  return { allowed: false, crawlDelay: null, reason, fetched };
 }

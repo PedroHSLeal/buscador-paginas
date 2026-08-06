@@ -410,7 +410,68 @@ test("runCrawlStage obeys a Crawl-delay longer than the configured delay", async
 
 // --- runCrawlStage: politeness and retry -----------------------------------
 
+test("runCrawlStage does not spend the per-host delay on urls robots.txt refused", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+
+    await withServer((req, res) => {
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\nDisallow: /private/\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }, async (base) => {
+      // Six refusals would cost six delays if skipping reserved the host window.
+      const targets = Array.from({ length: 6 }, (_, i) => target(`${base}/private/${i}`));
+      const started = Date.now();
+
+      const report = await runCrawlStage({
+        targets, db, paths, config: config({ perHostDelay: 300, concurrency: 4 }), log: silent,
+      });
+
+      const elapsed = Date.now() - started;
+      assert.equal(report.skipped, 6);
+      assert.ok(elapsed < 900, `refusals must not pay the rate limit, took ${elapsed}ms`);
+    });
+  });
+});
+
+test("runCrawlStage still rate limits the requests it does make", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    const times = [];
+
+    await withServer((req, res) => {
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\n");
+        return;
+      }
+      times.push(Date.now());
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }, async (base) => {
+      const targets = ["/a", "/b", "/c"].map(p => target(`${base}${p}`));
+
+      await runCrawlStage({
+        targets, db, paths, config: config({ perHostDelay: 150, concurrency: 4 }), log: silent,
+      });
+
+      assert.equal(times.length, 3);
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i] - times[i - 1];
+        assert.ok(gap >= 120, `gap ${i} was ${gap}ms, expected the 150ms delay`);
+      }
+    });
+  });
+});
+
 test("runCrawlStage never issues two concurrent requests to one host", async () => {
+
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
     const db = emptyDatabase();

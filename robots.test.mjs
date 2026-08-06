@@ -181,6 +181,21 @@ test("createRobotsGate identifies itself when fetching robots.txt", async () => 
   assert.equal(seen, UA);
 });
 
+test("createRobotsGate reports whether the decision required a network request", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("User-agent: *\nDisallow: /private/\n");
+  }, async (base) => {
+    const g = gate(base);
+
+    // The first check pays for robots.txt; later checks for the same origin are
+    // answered from memory, so they contact nobody.
+    assert.equal((await g.check(`${base}/a`)).fetched, true);
+    assert.equal((await g.check(`${base}/b`)).fetched, false);
+    assert.equal((await g.check(`${base}/private/c`)).fetched, false);
+  });
+});
+
 test("createRobotsGate refuses a url it cannot parse", async () => {
   const decision = await gate("http://127.0.0.1:1").check("not a url");
 

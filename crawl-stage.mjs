@@ -99,6 +99,8 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
         return {
           entry: skippedEntry({ sourceUrl, url }, permission.reason),
           crawlDelay: null,
+          // Only the robots.txt fetch itself, if it happened here, touched the host.
+          contacted: permission.fetched,
         };
       }
 
@@ -118,11 +120,17 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
       return {
         entry: toEntry({ sourceUrl, url, outcome }),
         crawlDelay: permission.crawlDelay,
+        contacted: true,
       };
     },
 
     // Lets robots.txt widen the gap for this host as soon as we learn about it.
     delayFromResult: (result) => result.value?.crawlDelay ?? null,
+
+    // A url refused by robots.txt added no load, so it must not consume the
+    // host's rate-limit window; otherwise a mostly-disallowed site crawls at the
+    // rate limit for no reason.
+    shouldDelay: (result) => result.value?.contacted !== false,
 
     onResult: async (result, target) => {
       report.attempted++;

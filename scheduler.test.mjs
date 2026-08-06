@@ -209,6 +209,36 @@ test("runHostAware serializes onResult so collectors do not race", async () => {
   assert.equal(overlapped, false, "onResult must never overlap");
 });
 
+test("runHostAware skips the delay for results that contacted nothing", async () => {
+  const times = [];
+
+  // A url refused before any request is made should not reserve the host's
+  // rate-limit window, or a mostly-disallowed site crawls needlessly slowly.
+  await runHostAware(targets("https://a.com/1", "https://a.com/2", "https://a.com/3"), {
+    concurrency: 2,
+    perHostDelay: 200,
+    worker: async () => { times.push(Date.now()); return { contacted: false }; },
+    shouldDelay: (result) => result.value?.contacted !== false,
+  });
+
+  assert.equal(times.length, 3);
+  const total = times[2] - times[0];
+  assert.ok(total < 150, `expected no waiting between skips, took ${total}ms`);
+});
+
+test("runHostAware still delays results that did contact the host", async () => {
+  const times = [];
+
+  await runHostAware(targets("https://a.com/1", "https://a.com/2"), {
+    concurrency: 2,
+    perHostDelay: 120,
+    worker: async () => { times.push(Date.now()); return { contacted: true }; },
+    shouldDelay: (result) => result.value?.contacted !== false,
+  });
+
+  assert.ok(times[1] - times[0] >= 100, `expected the delay to apply, gap ${times[1] - times[0]}ms`);
+});
+
 test("runHostAware handles an empty target list", async () => {
   await runHostAware([], { concurrency: 4, perHostDelay: 0, worker: async () => {} });
 });

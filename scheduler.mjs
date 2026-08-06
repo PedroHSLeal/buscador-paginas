@@ -21,6 +21,9 @@
  * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
  *   lets a result raise the delay for its host, for example after reading
  *   Crawl-delay from robots.txt
+ * @param {(result: {ok: boolean, value?: R}) => boolean} [options.shouldDelay]
+ *   return false when a result contacted nothing, so it does not reserve the
+ *   host's rate-limit window
  * @param {() => number} [options.now]
  * @param {(ms: number) => Promise<void>} [options.sleep]
  */
@@ -30,6 +33,7 @@ export async function runHostAware(targets, {
   worker,
   onResult,
   delayFromResult,
+  shouldDelay,
   now = Date.now,
   sleep = defaultSleep,
 } = {}) {
@@ -111,8 +115,12 @@ export async function runHostAware(targets, {
       if (override !== null && override > delays.get(host)) delays.set(host, override);
 
       // Measured from completion, so a slow response does not also incur the
-      // full delay on top of its own duration.
-      readyAt.set(host, now() + delays.get(host));
+      // full delay on top of its own duration. A result that contacted nothing
+      // added no load, so it does not reserve the window.
+      if (shouldDelay?.(result) ?? true) {
+        readyAt.set(host, now() + delays.get(host));
+      }
+
       busy.delete(host);
       inFlight--;
       remaining--;
