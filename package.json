@@ -2,6 +2,7 @@
   "name": "buscador-paginas",
   "version": "1.0.0",
   "description": "Fetch web pages for offline reading and convert them to Markdown",
+  "private": true,
   "main": "index.mjs",
   "type": "module",
   "engines": {
@@ -11,7 +12,12 @@
     "start": "node index.mjs",
     "test": "node --test"
   },
-  "keywords": [],
+  "keywords": [
+    "crawler",
+    "offline",
+    "markdown",
+    "readability"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
