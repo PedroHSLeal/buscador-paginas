@@ -48,8 +48,24 @@ const OPTIONS = {
   "user-agent": {
     type: "string",
     default: `${pkg.name}/${pkg.version}`,
-    describe: "User-Agent header. Include a contact address.",
+    describe: "User-Agent header. Must include a contact url or email.",
     placeholder: "<string>",
+  },
+  "per-host-delay": {
+    type: "string",
+    default: "1000",
+    numeric: true,
+    allowZero: true,
+    describe: "Minimum gap between requests to the same host, unless robots.txt asks for more.",
+    placeholder: "<ms>",
+  },
+  "max-retries": {
+    type: "string",
+    default: "3",
+    numeric: true,
+    allowZero: true,
+    describe: "Retry attempts for timeouts, 429 and 5xx responses.",
+    placeholder: "<n>",
   },
   "checkpoint-every": {
     type: "string",
@@ -145,25 +161,55 @@ export function parseConfig(argv) {
     timeout: positiveInteger("timeout", values.timeout),
     maxBytes: positiveInteger("max-bytes", values["max-bytes"]),
     userAgent: values["user-agent"] ?? OPTIONS["user-agent"].default,
+    perHostDelay: nonNegativeInteger("per-host-delay", values["per-host-delay"]),
+    maxRetries: nonNegativeInteger("max-retries", values["max-retries"]),
     checkpointEvery: positiveInteger("checkpoint-every", values["checkpoint-every"]),
     dryRun: values["dry-run"] ?? false,
     help,
     version,
   };
 
-  if (!help && !version && command === "crawl" && !config.file) {
-    throw new UsageError("the crawl command requires --file <path>");
+  if (!help && !version && command === "crawl") {
+    if (!config.file) {
+      throw new UsageError("the crawl command requires --file <path>");
+    }
+    requireContact(config.userAgent);
   }
 
   return config;
 }
 
+/** Matches an http(s) url or an email address anywhere in the string. */
+const CONTACT_PATTERN = /https?:\/\/\S+|[^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+/;
+
+/**
+ * Site operators need a way to reach whoever is crawling them. Enforcing this
+ * before a single request goes out is the difference between a crawler that can
+ * be asked to stop and one that can only be blocked.
+ */
+function requireContact(userAgent) {
+  if (CONTACT_PATTERN.test(userAgent)) return;
+
+  throw new UsageError(
+    `--user-agent must include a contact url or email so site operators can reach you, `
+    + `for example: --user-agent "mybot/1.0 (+https://example.com/bot)". Got ${JSON.stringify(userAgent)}`,
+  );
+}
+
 function positiveInteger(key, raw) {
+  return boundedInteger(key, raw, 1);
+}
+
+function nonNegativeInteger(key, raw) {
+  return boundedInteger(key, raw, 0);
+}
+
+function boundedInteger(key, raw, minimum) {
   const value = Number(raw ?? OPTIONS[key].default);
 
-  if (!Number.isInteger(value) || value < 1) {
+  if (!Number.isInteger(value) || value < minimum) {
     throw new UsageError(
-      `--${key} must be a positive integer, got ${JSON.stringify(raw)}`,
+      `--${key} must be an integer of at least ${minimum}, got ${JSON.stringify(raw)}`,
     );
   }
 
@@ -221,11 +267,14 @@ OUTPUT
     extracted/<key>.json   the readable article as structured JSON
 
 CRAWLING RESPONSIBLY
-  robots.txt is NOT yet implemented, and there is NO per-host rate limiting:
-  --concurrency applies globally, so several requests may hit one host at once.
-  Until that is implemented, crawl only hosts you are permitted to crawl, keep
-  --concurrency low for small sites, and pass --user-agent with a contact
-  address so operators can reach you. For example:
+  This crawler obeys robots.txt and fetches one request at a time per host,
+  waiting --per-host-delay between requests to the same host, or longer if
+  robots.txt specifies a larger Crawl-delay. --concurrency is the total across
+  all hosts, so many hosts progress in parallel while no single host is hit hard.
+
+  If robots.txt cannot be fetched, that host is skipped rather than crawled.
+
+  --user-agent must carry a contact url or email so operators can reach you:
 
     --user-agent "mybot/1.0 (+https://example.com/bot)"
 

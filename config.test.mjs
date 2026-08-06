@@ -4,14 +4,16 @@ import { resolve } from "node:path";
 
 import { parseConfig, helpText, versionText, UsageError, OPTION_KEYS } from "./config.mjs";
 
+const UA = "test/1.0 (+https://example.com/bot)";
+
 test("parseConfig defaults to the crawl command", () => {
-  const config = parseConfig(["--file", "urls.txt"]);
+  const config = parseConfig(["--file", "urls.txt", "--user-agent", UA]);
 
   assert.equal(config.command, "crawl");
 });
 
 test("parseConfig accepts an explicit command positional", () => {
-  assert.equal(parseConfig(["crawl", "--file", "urls.txt"]).command, "crawl");
+  assert.equal(parseConfig(["crawl", "--file", "urls.txt", "--user-agent", UA]).command, "crawl");
   assert.equal(parseConfig(["migrate"]).command, "migrate");
 });
 
@@ -25,7 +27,7 @@ test("parseConfig rejects more than one positional", () => {
 });
 
 test("parseConfig applies documented defaults", () => {
-  const config = parseConfig(["--file", "urls.txt"]);
+  const config = parseConfig(["--file", "urls.txt", "--user-agent", UA]);
 
   assert.equal(config.out, resolve("pages"));
   assert.equal(config.concurrency, 8);
@@ -33,11 +35,13 @@ test("parseConfig applies documented defaults", () => {
   assert.equal(config.maxBytes, 10485760);
   assert.equal(config.checkpointEvery, 25);
   assert.equal(config.dryRun, false);
-  assert.match(config.userAgent, /^buscador-paginas\/\d+\.\d+\.\d+$/);
+  assert.equal(config.perHostDelay, 1000);
+  assert.equal(config.maxRetries, 3);
 });
 
+
 test("parseConfig resolves file and out against the current directory", () => {
-  const config = parseConfig(["--file", "lists/urls.txt", "--out", "workspace"]);
+  const config = parseConfig(["--file", "lists/urls.txt", "--out", "workspace", "--user-agent", UA]);
 
   assert.equal(config.file, resolve("lists/urls.txt"));
   assert.equal(config.out, resolve("workspace"));
@@ -46,7 +50,9 @@ test("parseConfig resolves file and out against the current directory", () => {
 test("parseConfig reads every numeric option", () => {
   const config = parseConfig([
     "--file", "urls.txt",
+    "--user-agent", UA,
     "--concurrency", "3",
+
     "--timeout", "5000",
     "--max-bytes", "1024",
     "--checkpoint-every", "7",
@@ -59,20 +65,20 @@ test("parseConfig reads every numeric option", () => {
 });
 
 test("parseConfig rejects a non-numeric value for a numeric option", () => {
-  assert.throws(() => parseConfig(["--file", "u.txt", "--concurrency", "abc"]), UsageError);
-  assert.throws(() => parseConfig(["--file", "u.txt", "--concurrency", "abc"]), /--concurrency/);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--concurrency", "abc"]), UsageError);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--concurrency", "abc"]), /--concurrency/);
 });
 
 test("parseConfig rejects zero and negative values for numeric options", () => {
   for (const flag of ["--concurrency", "--timeout", "--max-bytes", "--checkpoint-every"]) {
     for (const value of ["0", "-5"]) {
       assert.throws(
-        () => parseConfig(["--file", "u.txt", flag, value]),
+        () => parseConfig(["--file", "u.txt", "--user-agent", UA, flag, value]),
         UsageError,
         `${flag} ${value} must be rejected`,
       );
       assert.throws(
-        () => parseConfig(["--file", "u.txt", flag, value]),
+        () => parseConfig(["--file", "u.txt", "--user-agent", UA, flag, value]),
         new RegExp(flag),
         `${flag} ${value} must name the flag`,
       );
@@ -81,12 +87,12 @@ test("parseConfig rejects zero and negative values for numeric options", () => {
 });
 
 test("parseConfig rejects a fractional value for a numeric option", () => {
-  assert.throws(() => parseConfig(["--file", "u.txt", "--concurrency", "2.5"]), /--concurrency/);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--concurrency", "2.5"]), /--concurrency/);
 });
 
 test("parseConfig rejects an unknown flag", () => {
-  assert.throws(() => parseConfig(["--file", "u.txt", "--nope"]), UsageError);
-  assert.throws(() => parseConfig(["--file", "u.txt", "--nope"]), /--nope/);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), UsageError);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), /--nope/);
 });
 
 test("parseConfig requires --file for crawl", () => {
@@ -114,6 +120,73 @@ test("parseConfig reads --dry-run", () => {
   assert.equal(parseConfig(["migrate", "--dry-run"]).dryRun, true);
 });
 
+test("parseConfig rejects a user agent with no contact address", () => {
+  // A crawler that cannot be contacted is not well behaved, so the default
+  // product-only user agent is no longer sufficient to start a crawl.
+  assert.throws(() => parseConfig(["--file", "u.txt"]), UsageError);
+  assert.throws(() => parseConfig(["--file", "u.txt"]), /--user-agent/);
+  assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", "mybot/1.0"]), /contact/i);
+});
+
+test("parseConfig accepts a user agent carrying a url", () => {
+  const config = parseConfig([
+    "--file", "u.txt",
+    "--user-agent", "mybot/1.0 (+https://example.com/bot)",
+  ]);
+
+  assert.equal(config.userAgent, "mybot/1.0 (+https://example.com/bot)");
+});
+
+test("parseConfig accepts a user agent carrying an email address", () => {
+  assert.doesNotThrow(
+    () => parseConfig(["--file", "u.txt", "--user-agent", "mybot/1.0 (me@example.com)"]),
+  );
+});
+
+test("parseConfig does not demand a contact address for migrate, help or version", () => {
+  assert.doesNotThrow(() => parseConfig(["migrate"]));
+  assert.doesNotThrow(() => parseConfig(["--help"]));
+  assert.doesNotThrow(() => parseConfig(["--version"]));
+});
+
+test("parseConfig defaults the per-host delay to one second", () => {
+  assert.equal(parseConfig(["--file", "u.txt", "--user-agent", UA]).perHostDelay, 1000);
+});
+
+test("parseConfig reads an explicit per-host delay", () => {
+  const config = parseConfig(["--file", "u.txt", "--user-agent", UA, "--per-host-delay", "250"]);
+
+  assert.equal(config.perHostDelay, 250);
+});
+
+test("parseConfig allows a zero per-host delay but rejects a negative one", () => {
+  assert.equal(
+    parseConfig(["--file", "u.txt", "--user-agent", UA, "--per-host-delay", "0"]).perHostDelay,
+    0,
+  );
+  assert.throws(
+    () => parseConfig(["--file", "u.txt", "--user-agent", UA, "--per-host-delay", "-1"]),
+    /--per-host-delay/,
+  );
+});
+
+test("parseConfig defaults max retries to three", () => {
+  assert.equal(parseConfig(["--file", "u.txt", "--user-agent", UA]).maxRetries, 3);
+});
+
+test("parseConfig allows disabling retries entirely", () => {
+  const config = parseConfig(["--file", "u.txt", "--user-agent", UA, "--max-retries", "0"]);
+
+  assert.equal(config.maxRetries, 0);
+});
+
+test("helpText documents robots.txt compliance and the per-host limit", () => {
+  const help = helpText();
+
+  assert.match(help, /robots\.txt/);
+  assert.match(help, /one request at a time per host/i);
+});
+
 test("helpText documents every option the parser accepts", () => {
   const help = helpText();
 
@@ -136,11 +209,12 @@ test("helpText advises a contact address in the user agent", () => {
   assert.match(helpText(), /contact/i);
 });
 
-test("helpText states that robots.txt and rate limiting are not implemented", () => {
+test("helpText states that an unreachable robots.txt means the host is skipped", () => {
   const help = helpText();
 
   assert.match(help, /robots\.txt/);
-  assert.match(help, /not.*implement/i);
+  assert.match(help, /skipped/i);
+
 });
 
 test("versionText is the package version", () => {

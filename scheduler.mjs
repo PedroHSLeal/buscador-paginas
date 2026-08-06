@@ -1,0 +1,188 @@
+/**
+ * Runs `worker` over targets with two independent limits: a global cap on
+ * requests in flight, and at most one request at a time per host.
+ *
+ * This replaces a flat worker pool for crawling. A flat pool with concurrency 8
+ * will happily put all eight requests on one host, which is the behaviour that
+ * makes a crawler unwelcome. Grouping by host and serializing each group means
+ * `--concurrency` buys parallelism across many hosts without ever hammering one.
+ *
+ * Hosts are served round-robin, so a slow host cannot starve the others and a
+ * host with a long queue cannot monopolise the run.
+ *
+ * @template T, R
+ * @param {Array<T & {url: string}>} targets
+ * @param {object} options
+ * @param {number} options.concurrency total requests in flight across all hosts
+ * @param {number} options.perHostDelay minimum gap between requests to one host
+ * @param {(target: T, index: number) => Promise<R>} options.worker
+ * @param {(result: {ok: boolean, value?: R, error?: unknown}, target: T, index: number) => unknown} [options.onResult]
+ *   invoked once per target, serialized so collectors cannot race
+ * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
+ *   lets a result raise the delay for its host, for example after reading
+ *   Crawl-delay from robots.txt
+ * @param {() => number} [options.now]
+ * @param {(ms: number) => Promise<void>} [options.sleep]
+ */
+export async function runHostAware(targets, {
+  concurrency,
+  perHostDelay,
+  worker,
+  onResult,
+  delayFromResult,
+  now = Date.now,
+  sleep = defaultSleep,
+} = {}) {
+  if (typeof worker !== "function") {
+    throw new TypeError("runHostAware requires a worker function");
+  }
+
+  const queues = groupByHost(targets);
+  const hosts = [...queues.keys()];
+
+  /** Earliest time each host may be contacted again. */
+  const readyAt = new Map(hosts.map(host => [host, 0]));
+  const busy = new Set();
+  /** Per-host delay, raised when a result asks for more. */
+  const delays = new Map(hosts.map(host => [host, perHostDelay]));
+
+  let cursor = 0;
+  let inFlight = 0;
+  let remaining = targets.length;
+  let collectorChain = Promise.resolve();
+  let wake = null;
+
+  while (remaining > 0) {
+    let started = false;
+
+    while (inFlight < concurrency) {
+      const host = nextEligibleHost();
+      if (!host) break;
+
+      start(host);
+      started = true;
+    }
+
+    if (remaining === 0) break;
+
+    // Nothing could start: either everything is in flight, or every idle host is
+    // still inside its delay window. Wait for whichever comes first.
+    await waitForProgress(started);
+  }
+
+  await collectorChain;
+
+  /**
+   * Round-robin over hosts that are idle, off cooldown and still have work, so no
+   * host is repeatedly preferred over another.
+   */
+  function nextEligibleHost() {
+    const time = now();
+
+    for (let step = 0; step < hosts.length; step++) {
+      const host = hosts[(cursor + step) % hosts.length];
+
+      if (busy.has(host)) continue;
+      if (queues.get(host).length === 0) continue;
+      if (readyAt.get(host) > time) continue;
+
+      cursor = (cursor + step + 1) % hosts.length;
+      return host;
+    }
+
+    return null;
+  }
+
+  function start(host) {
+    const { target, index } = queues.get(host).shift();
+
+    busy.add(host);
+    inFlight++;
+
+    void (async () => {
+      let result;
+      try {
+        result = { ok: true, value: await worker(target, index) };
+      } catch (error) {
+        result = { ok: false, error };
+      }
+
+      const override = delayFromResult?.(result) ?? null;
+      if (override !== null && override > delays.get(host)) delays.set(host, override);
+
+      // Measured from completion, so a slow response does not also incur the
+      // full delay on top of its own duration.
+      readyAt.set(host, now() + delays.get(host));
+      busy.delete(host);
+      inFlight--;
+      remaining--;
+
+      if (onResult) {
+        collectorChain = collectorChain
+          .then(() => onResult(result, target, index))
+          .catch(error => console.error("result collector failed:", error));
+      }
+
+      wake?.();
+    })();
+  }
+
+  /**
+   * Blocks until a request finishes, or until the soonest host cooldown expires
+   * when nothing is in flight. Without the timer the loop would deadlock while
+   * every host waits out its delay.
+   */
+  function waitForProgress(startedSomething) {
+    if (inFlight === 0 && !startedSomething) {
+      const soonest = earliestReadyTime();
+      if (soonest !== null) return sleep(Math.max(0, soonest - now()));
+    }
+
+    return new Promise((resolve) => {
+      wake = () => {
+        wake = null;
+        resolve();
+      };
+    });
+  }
+
+  function earliestReadyTime() {
+    let soonest = null;
+
+    for (const host of hosts) {
+      if (queues.get(host).length === 0 || busy.has(host)) continue;
+
+      const at = readyAt.get(host);
+      if (soonest === null || at < soonest) soonest = at;
+    }
+
+    return soonest;
+  }
+}
+
+/**
+ * Keys by `host`, which includes the port, so two origins on one machine are
+ * rate limited separately. An unparseable url becomes its own group rather than
+ * aborting the run; the worker will report the failure.
+ */
+function groupByHost(targets) {
+  const queues = new Map();
+
+  targets.forEach((target, index) => {
+    let host;
+    try {
+      host = new URL(target.url).host;
+    } catch {
+      host = `\u0000invalid:${index}`;
+    }
+
+    if (!queues.has(host)) queues.set(host, []);
+    queues.get(host).push({ target, index });
+  });
+
+  return queues;
+}
+
+function defaultSleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
