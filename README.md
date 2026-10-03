@@ -101,11 +101,11 @@ This crawler is built to be a good citizen of other people's servers.
   for the run only. It is deliberately not cached across runs, because a stale
   "allowed" could authorise a fetch that `robots.txt` now forbids.
 - **An unreadable `robots.txt` means the host is not crawled.** A `5xx`, a
-  timeout or an implausibly large file all count as unreadable. Its URLs are
+  `429`, a timeout or an implausibly large file all count as unreadable. Its URLs are
   recorded as `failed` with error `RobotsUnavailable`, and are tried again on
-  the next run, since an outage says nothing about what the site permits. A
-  `404` is different: it means no restrictions were published, so crawling
-  proceeds.
+  the next run, since an outage says nothing about what the site permits. Any
+  other `4xx`, such as `404`, is different: it means no restrictions were
+  published, so crawling proceeds.
 - **One request at a time per host**, with at least `--per-host-delay` between
   them, or longer if `robots.txt` specifies a larger `Crawl-delay`.
   `--concurrency` is the total across all hosts, so many hosts make progress in

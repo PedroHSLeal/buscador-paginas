@@ -96,6 +96,19 @@ test("createRobotsGate skips a host whose robots.txt returns a server error", as
   });
 });
 
+test("createRobotsGate treats a 429 on robots.txt as unavailable, not as permission", async () => {
+  await withServer((req, res) => {
+    res.writeHead(429, { "content-type": "text/plain", "retry-after": "60" });
+    res.end("slow down");
+  }, async (base) => {
+    const decision = await gate(base).check(`${base}/anything`);
+
+    assert.equal(decision.allowed, false, "a request to slow down is not permission to crawl");
+    assert.equal(decision.unavailable, true);
+    assert.match(decision.reason, /429/);
+  });
+});
+
 test("createRobotsGate skips a host whose robots.txt times out", async () => {
   await withServer(() => {
     // Never responds.

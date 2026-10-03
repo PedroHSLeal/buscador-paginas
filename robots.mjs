@@ -101,8 +101,10 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
 
     // 404 and friends mean no restrictions were published, so everything is fair
     // game. A 5xx means the answer exists but is unavailable, which is not the
-    // same as permission.
-    if (response.status >= 400 && response.status < 500) {
+    // same as permission. 429 is the server asking us to slow down, so reading
+    // it as "no restrictions" would answer that request by crawling freely; it
+    // is unavailable too.
+    if (response.status >= 400 && response.status < 500 && response.status !== 429) {
       await cancel(response);
       return { parser: robotsParser(robotsUrl, ""), reason: null };
     }
