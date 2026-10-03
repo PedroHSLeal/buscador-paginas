@@ -109,6 +109,15 @@ test("parseConfig rejects a timer value Node cannot hold", () => {
   }
 });
 
+test("parseConfig answers --help and --version despite an invalid numeric option", () => {
+  for (const flag of ["--help", "--version"]) {
+    const config = parseConfig([flag, "--concurrency", "x"]);
+
+    assert.equal(config[flag.slice(2)], true);
+    assert.equal(config.concurrency, 8);
+  }
+});
+
 test("parseConfig rejects an unknown flag", () => {
   assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), UsageError);
   assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), /--nope/);

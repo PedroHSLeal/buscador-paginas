@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -133,7 +133,33 @@ test("saveDatabase leaves no temporary file behind", async () => {
 
     await saveDatabase(dbPath, emptyDatabase());
 
-    await assert.rejects(() => readFile(`${dbPath}.tmp`, "utf8"), /ENOENT/);
+    assert.deepEqual(await readdir(dir), ["links-db.json"]);
+  });
+});
+
+test("saveDatabase keeps concurrent saves from writing into one temporary file", {
+  // Windows can refuse concurrent replacements of one file outright, which is
+  // a different failure from the one this guards against.
+  skip: process.platform === "win32" && "concurrent rename semantics differ on Windows",
+}, async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.json");
+    const versions = Array.from({ length: 8 }, (_, i) => {
+      const db = emptyDatabase();
+      putEntry(db, `k${i}`, makeEntry({ url: `https://x.com/${i}`.padEnd(2000 * (i + 1), "x"), status: "saved" }));
+      return db;
+    });
+
+    const results = await Promise.allSettled(versions.map(db => saveDatabase(dbPath, db)));
+
+    // With a shared temporary file, one save renames it away from under the
+    // others, which then fail.
+    assert.deepEqual(results.filter(r => r.status === "rejected"), []);
+
+    // Whichever save landed last, the file must be exactly one of them.
+    const onDisk = await loadDatabase(dbPath);
+    assert.ok(versions.some(db => JSON.stringify(db) === JSON.stringify(onDisk)));
+    assert.deepEqual(await readdir(dir), ["links-db.json"]);
   });
 });
 

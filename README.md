@@ -103,11 +103,11 @@ This crawler is built to be a good citizen of other people's servers.
   for the run only. It is deliberately not cached across runs, because a stale
   "allowed" could authorise a fetch that `robots.txt` now forbids.
 - **An unreadable `robots.txt` means the host is not crawled.** A `5xx`, a
-  `429`, a timeout or an implausibly large file all count as unreadable. Its URLs are
-  recorded as `failed` with error `RobotsUnavailable`, and are tried again on
-  the next run, since an outage says nothing about what the site permits. Any
-  other `4xx`, such as `404`, is different: it means no restrictions were
-  published, so crawling proceeds.
+  `429`, a timeout or an implausibly large file all count as unreadable. Its
+  URLs are recorded as `failed` with error `RobotsUnavailable`, and are tried
+  again on the next run, since an outage says nothing about what the site
+  permits. Any other `4xx`, such as `404`, is different: it means no
+  restrictions were published, so crawling proceeds.
 - **One request at a time per host**, with at least `--per-host-delay` between
   them, or longer if `robots.txt` specifies a larger `Crawl-delay`.
   `--concurrency` is the total across all hosts, so many hosts make progress in
@@ -196,7 +196,9 @@ than the file's.
 
 `url` is the normalized form and is the entry's identity. `sourceUrl` is what you
 supplied, kept for traceability. Normalization lowercases the scheme and host,
-drops the default port and the fragment, and resolves dot segments. It
+drops the default port and the fragment, and resolves dot segments. A URL
+carrying credentials (`https://user:pass@host/`) is reported as unusable, since
+it would otherwise be written in plain text to the database. It
 deliberately does **not** strip trailing slashes or reorder query parameters,
 since both can identify genuinely different pages.
 
@@ -303,9 +305,8 @@ behave in production. `fixtures.mjs` holds the shared helpers; it is named so
 Node's runner does not mistake it for a test file.
 
 CI is configured to run the suite on Node 22 and 24, on both Linux and Windows.
-Both platforms are covered deliberately: the workspace layout, the timestamped
-backup filename and the atomic database replacement all behave differently on
-Windows. The workflow has not run yet, since this repository has no remote.
+Both platforms are covered deliberately: the workspace layout and the atomic
+database replacement both behave differently on Windows. The workflow has not run yet, since this repository has no remote.
 
 ## Dependencies
 

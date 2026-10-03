@@ -28,6 +28,11 @@ export function normalizeUrl(raw) {
 
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) return null;
 
+  // Credentials would end up in plain text in the database, which is careful
+  // to strip them from response headers. Refuse the url rather than quietly
+  // fetch something other than what was asked for.
+  if (url.username || url.password) return null;
+
   // `URL` already lowercases the scheme and host, drops default ports, resolves
   // dot segments and turns an empty path into "/". The fragment is the one part
   // it preserves, so drop it explicitly.

@@ -1,4 +1,5 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 
 /** Current on-disk format. Older databases are rejected rather than upgraded. */
@@ -156,14 +157,23 @@ async function readRawDatabase(dbPath) {
  * rename, so an interrupted run can never leave a half-written index. `rename`
  * replaces the destination on both POSIX and Windows.
  *
+ * The temporary name is unique per save. A fixed name let two runs on the same
+ * workspace write into one file at once, and the rename could then publish a
+ * mixture of both.
+ *
  * @param {string} dbPath
  * @param {object} db
  */
 export async function saveDatabase(dbPath, db) {
-  const tmpPath = `${dbPath}.tmp`;
+  const tmpPath = `${dbPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
 
-  await writeFile(tmpPath, JSON.stringify(db));
-  await rename(tmpPath, dbPath);
+  try {
+    await writeFile(tmpPath, JSON.stringify(db));
+    await rename(tmpPath, dbPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true });
+    throw error;
+  }
 }
 
 /** @returns {boolean} whether this URL has already been seen, saved or failed */

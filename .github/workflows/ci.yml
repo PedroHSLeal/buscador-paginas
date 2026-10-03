@@ -15,9 +15,8 @@ jobs:
       # Keep going so one platform's failure still reports the others.
       fail-fast: false
       matrix:
-        # Both platforms are tested deliberately: the workspace layout, the
-        # timestamped backup filename and the atomic database replacement all
-        # behave differently on Windows.
+        # Both platforms are tested deliberately: the workspace layout and the
+        # atomic database replacement both behave differently on Windows.
         os: [ubuntu-latest, windows-latest]
         # Matches the `engines.node` floor in package.json. The code may well run
         # on Node 20, but that is untested, so it is not claimed.

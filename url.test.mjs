@@ -16,6 +16,11 @@ test("normalizeUrl keeps a non-default port", () => {
   assert.equal(normalizeUrl("http://example.com:8080/a"), "http://example.com:8080/a");
 });
 
+test("normalizeUrl refuses a url carrying credentials", () => {
+  assert.equal(normalizeUrl("https://user:secret@example.com/a"), null);
+  assert.equal(normalizeUrl("https://user@example.com/a"), null);
+});
+
 test("normalizeUrl drops the fragment", () => {
   assert.equal(normalizeUrl("https://example.com/a#section"), "https://example.com/a");
 });

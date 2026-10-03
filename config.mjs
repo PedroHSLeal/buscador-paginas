@@ -156,17 +156,22 @@ export function parseConfig(argv) {
   const help = values.help ?? false;
   const version = values.version ?? false;
 
+  // --help and --version must answer whatever else is on the line, so a bad
+  // value for an option they will never use is not an error; it reads as the
+  // default instead.
+  const raw = (key) => (help || version ? undefined : values[key]);
+
   const config = {
     command,
     file: values.file ? resolve(values.file) : undefined,
     out: resolve(values.out ?? OPTIONS.out.default),
-    concurrency: positiveInteger("concurrency", values.concurrency),
-    timeout: positiveInteger("timeout", values.timeout),
-    maxBytes: positiveInteger("max-bytes", values["max-bytes"]),
+    concurrency: positiveInteger("concurrency", raw("concurrency")),
+    timeout: positiveInteger("timeout", raw("timeout")),
+    maxBytes: positiveInteger("max-bytes", raw("max-bytes")),
     userAgent: values["user-agent"] ?? OPTIONS["user-agent"].default,
-    perHostDelay: nonNegativeInteger("per-host-delay", values["per-host-delay"]),
-    maxRetries: nonNegativeInteger("max-retries", values["max-retries"]),
-    checkpointEvery: positiveInteger("checkpoint-every", values["checkpoint-every"]),
+    perHostDelay: nonNegativeInteger("per-host-delay", raw("per-host-delay")),
+    maxRetries: nonNegativeInteger("max-retries", raw("max-retries")),
+    checkpointEvery: positiveInteger("checkpoint-every", raw("checkpoint-every")),
     help,
     version,
   };
