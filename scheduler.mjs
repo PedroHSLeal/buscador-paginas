@@ -17,7 +17,9 @@
  * @param {number} options.perHostDelay minimum gap between requests to one host
  * @param {(target: T, index: number) => Promise<R>} options.worker
  * @param {(result: {ok: boolean, value?: R, error?: unknown}, target: T, index: number) => unknown} [options.onResult]
- *   invoked once per target, serialized so collectors cannot race
+ *   invoked once per target, serialized so collectors cannot race. If it
+ *   throws, nothing new starts, requests in flight finish unreported, and
+ *   runHostAware rejects with that error
  * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
  *   lets a result raise the delay for its host, for example after reading
  *   Crawl-delay from robots.txt
@@ -68,10 +70,16 @@ export async function runHostAware(targets, {
   let inFlight = 0;
   let remaining = targets.length;
   let collectorChain = Promise.resolve();
+  let collectorFailed = false;
+  let collectorError;
   let wake = null;
 
   while (remaining > 0) {
-    while (inFlight < concurrency) {
+    // A failed collector usually means results can no longer be saved, so
+    // stop starting work and only wait for what is already in flight.
+    if (collectorFailed && inFlight === 0) break;
+
+    while (inFlight < concurrency && !collectorFailed) {
       const host = nextEligibleHost();
       if (!host) break;
 
@@ -86,6 +94,8 @@ export async function runHostAware(targets, {
   }
 
   await collectorChain;
+
+  if (collectorFailed) throw collectorError;
 
   /**
    * Round-robin over hosts that are idle, off cooldown and still have work, so no
@@ -160,8 +170,12 @@ export async function runHostAware(targets, {
 
       if (onResult) {
         collectorChain = collectorChain
-          .then(() => onResult(result, target, index))
-          .catch(error => console.error("result collector failed:", error));
+          .then(() => (collectorFailed ? undefined : onResult(result, target, index)))
+          .catch((error) => {
+            collectorFailed = true;
+            collectorError = error;
+            wake?.();
+          });
       }
 
       wake?.();
@@ -177,7 +191,7 @@ export async function runHostAware(targets, {
   function waitForProgress() {
     // At the concurrency cap a freed host cannot start anyway, so only a
     // completion can unblock the loop.
-    const soonest = inFlight < concurrency ? earliestReadyTime() : null;
+    const soonest = inFlight < concurrency && !collectorFailed ? earliestReadyTime() : null;
 
     return new Promise((resolve) => {
       const timer = soonest === null ? null : new AbortController();

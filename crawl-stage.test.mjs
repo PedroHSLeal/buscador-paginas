@@ -794,3 +794,25 @@ test("runCrawlStage holds the host back for the Retry-After of a final failure",
     });
   });
 });
+
+test("runCrawlStage fails when a checkpoint cannot be saved", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    // A database path whose directory does not exist makes every save fail.
+    const broken = { ...paths, db: join(dir, "missing", "links-db.json") };
+
+    await withServer(withRobots((req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }), async (base) => {
+      const targets = ["/a", "/b", "/c"].map(p => target(`${base}${p}`));
+
+      await assert.rejects(
+        () => runCrawlStage({
+          targets, db: emptyDatabase(), paths: broken, config: config({ checkpointEvery: 1 }), log: silent,
+        }),
+        /ENOENT/,
+      );
+    });
+  });
+});

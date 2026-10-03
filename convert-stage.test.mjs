@@ -236,3 +236,18 @@ test("runConvertStage handles an empty queue", async () => {
     assert.deepEqual(report, { attempted: 0, converted: 0, unreadable: 0, errors: 0 });
   });
 });
+
+test("runConvertStage fails when a checkpoint cannot be saved", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    putEntry(db, "k1", makeEntry({ url: "https://example.com/a", status: "saved" }));
+    await writeFile(paths.savedFile("k1"), readableHtml());
+    const broken = { ...paths, db: join(dir, "missing", "links-db.json") };
+
+    await assert.rejects(
+      () => runConvertStage({ db, paths: broken, config: config({ checkpointEvery: 1 }), log: silent }),
+      /ENOENT/,
+    );
+  });
+});

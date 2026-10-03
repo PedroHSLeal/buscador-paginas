@@ -332,3 +332,22 @@ test("runHostAware holds a host back for a one-off cooldown", async () => {
   assert.ok(times[1] - times[0] >= 120, `expected the cooldown, gap ${times[1] - times[0]}ms`);
   assert.ok(times[2] - times[1] < 100, `the cooldown must not persist, gap ${times[2] - times[1]}ms`);
 });
+
+test("runHostAware rejects with the collector's error and starts nothing after it", async () => {
+  const started = [];
+  const urls = Array.from({ length: 6 }, (_, i) => `https://a.com/${i}`);
+
+  await assert.rejects(
+    () => runHostAware(targets(...urls), {
+      concurrency: 1,
+      perHostDelay: 10,
+      worker: async ({ url }) => { started.push(url); },
+      onResult: async (_result, target) => {
+        if (target.url.endsWith("/1")) throw new Error("disk full");
+      },
+    }),
+    /disk full/,
+  );
+
+  assert.ok(started.length < 6, `work kept starting after the collector failed: ${started}`);
+});

@@ -203,7 +203,9 @@ since both can identify genuinely different pages.
 Writes are atomic: the database is written to a temporary file and renamed, so an
 interrupted run cannot leave a half-written index. Progress is checkpointed every
 `--checkpoint-every` items, so an interrupted long crawl resumes without redoing
-everything.
+everything. If a checkpoint cannot be written, for example because the disk is
+full, the run stops with exit code `1` rather than carrying on with work it can no
+longer save.
 
 ### Credentials are never stored
 

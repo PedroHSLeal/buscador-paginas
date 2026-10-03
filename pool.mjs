@@ -5,6 +5,11 @@
  * item and serialized through a single chain, so collectors can mutate shared
  * state (such as the links database) without racing each other.
  *
+ * If `onResult` throws, no further items are started, the items already in
+ * flight finish without being reported, and the pool rejects with that error.
+ * A collector that fails is usually failing to persist (a full disk during a
+ * checkpoint), and carrying on would do work that can no longer be saved.
+ *
  * @template T, R
  * @param {T[]} items
  * @param {object} options
@@ -14,6 +19,7 @@
  * @param {boolean} [options.collect=false] retain and return every result
  * @returns {Promise<Array<{ok: boolean, value?: R, error?: unknown}> | undefined>}
  *   the results when `collect` is set, otherwise undefined
+ * @throws whatever `onResult` threw first
  */
 export async function pool(items, { concurrency = 8, worker, onResult, collect = false } = {}) {
   if (typeof worker !== "function") {
@@ -22,10 +28,12 @@ export async function pool(items, { concurrency = 8, worker, onResult, collect =
 
   let cursor = 0;
   let collectorChain = Promise.resolve();
+  let collectorFailed = false;
+  let collectorError;
   const results = collect ? new Array(items.length) : null;
 
   async function run() {
-    while (cursor < items.length) {
+    while (cursor < items.length && !collectorFailed) {
       const index = cursor++;
       const item = items[index];
 
@@ -40,8 +48,11 @@ export async function pool(items, { concurrency = 8, worker, onResult, collect =
 
       if (onResult) {
         collectorChain = collectorChain
-          .then(() => onResult(result, item, index))
-          .catch((error) => console.error("result collector failed:", error));
+          .then(() => (collectorFailed ? undefined : onResult(result, item, index)))
+          .catch((error) => {
+            collectorFailed = true;
+            collectorError = error;
+          });
       }
     }
   }
@@ -49,6 +60,8 @@ export async function pool(items, { concurrency = 8, worker, onResult, collect =
   const laneCount = Math.max(1, Math.min(safeConcurrency(concurrency), items.length));
   await Promise.all(Array.from({ length: laneCount }, () => run()));
   await collectorChain;
+
+  if (collectorFailed) throw collectorError;
 
   return results ?? undefined;
 }

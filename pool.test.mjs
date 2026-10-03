@@ -106,3 +106,23 @@ test("pool passes the item and its index to the worker", async () => {
 
   assert.deepEqual(calls, [["a", 0], ["b", 1]]);
 });
+
+test("pool rejects with the collector's error and starts nothing after it", async () => {
+  const started = [];
+
+  await assert.rejects(
+    () => pool([1, 2, 3, 4, 5, 6], {
+      concurrency: 1,
+      worker: async (n) => {
+        started.push(n);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      },
+      onResult: async (_result, item) => {
+        if (item === 2) throw new Error("disk full");
+      },
+    }),
+    /disk full/,
+  );
+
+  assert.ok(started.length < 6, `work kept starting after the collector failed: ${started}`);
+});
