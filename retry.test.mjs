@@ -211,3 +211,22 @@ test("isRetryable accepts a body cut off after a 200 status", () => {
     true,
   );
 });
+
+test("retryDelay never waits less than the minimum delay", () => {
+  const options = { baseDelay: 100, minDelay: 5000, jitter: () => 0 };
+
+  assert.equal(retryDelay(failure({ httpStatus: 503 }), 1, options), 5000);
+  assert.equal(
+    retryDelay(failure({ httpStatus: 503, headers: { "retry-after": "1" } }), 1, options),
+    5000,
+    "a short Retry-After must not undercut the host's own rate limit",
+  );
+});
+
+test("retryDelay applies the minimum even above the backoff cap", () => {
+  const delay = retryDelay(failure({ httpStatus: 503 }), 10, {
+    baseDelay: 1000, maxDelay: 30_000, minDelay: 45_000, jitter: () => 0,
+  });
+
+  assert.equal(delay, 45_000);
+});

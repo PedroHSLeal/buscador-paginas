@@ -124,6 +124,9 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
       const outcome = await withRetry(() => fetchPage(url, config), {
         maxRetries: config.maxRetries,
         baseDelay: config.retryBaseDelay,
+        // A retry is another request to this host, so it waits at least as long
+        // as the scheduler would make any other request wait.
+        minDelay: Math.max(config.perHostDelay ?? 0, permission.crawlDelay ?? 0),
         log: (message) => log(`${url}: ${message}`),
       });
 

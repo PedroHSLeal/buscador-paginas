@@ -732,3 +732,34 @@ test("runCrawlStage retries a page whose body was cut off", async () => {
     });
   });
 });
+
+test("runCrawlStage waits the robots.txt Crawl-delay before retrying", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    const times = [];
+
+    await withServer((req, res) => {
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\nCrawl-delay: 0.3\n");
+        return;
+      }
+      times.push(Date.now());
+      res.writeHead(times.length === 1 ? 503 : 200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }, async (base) => {
+      await runCrawlStage({
+        targets: [target(`${base}/flaky`)],
+        db,
+        paths,
+        config: config({ maxRetries: 2, retryBaseDelay: 1 }),
+        log: silent,
+      });
+
+      assert.equal(times.length, 2);
+      const gap = times[1] - times[0];
+      assert.ok(gap >= 250, `the retry came ${gap}ms after the failure, inside the 300ms Crawl-delay`);
+    });
+  });
+});

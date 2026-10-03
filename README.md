@@ -119,7 +119,9 @@ This crawler is built to be a good citizen of other people's servers.
   refuse or hit harder. Chains longer than 10 hops are recorded as failures.
 - **Retries are conservative.** Timeouts, `429`, `5xx` and responses cut off
   partway through the body are retried with exponential backoff and jitter,
-  honouring `Retry-After` when the server sends it. Any other `4xx` is a settled answer and is never retried.
+  honouring `Retry-After` when the server sends it. A retry never comes sooner
+  than the host's own rate limit, `--per-host-delay` or `Crawl-delay`, would
+  allow. Any other `4xx` is a settled answer and is never retried.
 - **Non-HTML responses are rejected before the body is read**, and bodies over
   `--max-bytes` are abandoned mid-stream, so a large binary is never buffered
   into memory.

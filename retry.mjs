@@ -40,22 +40,28 @@ export function isRetryable(outcome) {
  * operator wants. It is capped so a hostile or misconfigured value cannot stall
  * the whole run.
  *
+ * `minDelay` is a floor applied after everything else. A retry is a request to
+ * the same host, so it must never come sooner than that host's own rate limit
+ * (the per-host delay or a robots.txt Crawl-delay) would allow.
+ *
  * @param {object} outcome
  * @param {number} attempt 1 for the wait after the first failure
- * @param {object} [options]
+ * @param {{baseDelay?: number, maxDelay?: number, minDelay?: number,
+ *   jitter?: () => number}} [options]
  * @returns {number} milliseconds
  */
 export function retryDelay(outcome, attempt, {
   baseDelay = DEFAULT_BASE_DELAY,
   maxDelay = DEFAULT_MAX_DELAY,
+  minDelay = 0,
   jitter = Math.random,
 } = {}) {
   const requested = retryAfterMs(outcome.headers?.["retry-after"]);
-  if (requested !== null) return Math.min(requested, maxDelay);
+  if (requested !== null) return Math.max(minDelay, Math.min(requested, maxDelay));
 
   const exponential = baseDelay * 2 ** (attempt - 1);
 
-  return Math.min(Math.round(exponential * (1 + jitter() * 0.5)), maxDelay);
+  return Math.max(minDelay, Math.min(Math.round(exponential * (1 + jitter() * 0.5)), maxDelay));
 }
 
 /** Handles both forms RFC 9110 allows: delay-seconds and an HTTP-date. */
@@ -82,6 +88,7 @@ function retryAfterMs(value) {
  * @param {() => Promise<T>} attempt
  * @param {object} options
  * @param {number} options.maxRetries retries after the first attempt; 0 disables
+ * @param {number} [options.minDelay] shortest wait between attempts, see retryDelay
  * @param {(ms: number) => Promise<void>} [options.sleep]
  * @param {(message: string) => void} [options.log]
  */
@@ -89,6 +96,7 @@ export async function withRetry(attempt, {
   maxRetries,
   baseDelay,
   maxDelay,
+  minDelay,
   jitter,
   sleep = defaultSleep,
   log,
@@ -98,7 +106,7 @@ export async function withRetry(attempt, {
   for (let retry = 1; retry <= maxRetries; retry++) {
     if (!isRetryable(outcome)) return outcome;
 
-    const delay = retryDelay(outcome, retry, { baseDelay, maxDelay, jitter });
+    const delay = retryDelay(outcome, retry, { baseDelay, maxDelay, minDelay, jitter });
 
     log?.(
       `retry ${retry}/${maxRetries} in ${delay}ms after `
