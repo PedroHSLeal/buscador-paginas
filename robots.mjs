@@ -18,15 +18,22 @@ const MAX_ROBOTS_BYTES = 512 * 1024;
  * @param {(message: string) => void} [options.log]
  */
 export function createRobotsGate({ userAgent, timeout, log = console.log }) {
-  /** @type {Map<string, Promise<{parser: object|null, reason: string|null}>>} */
+  /**
+   * `parser` is null when robots.txt could not be read, which is a temporary
+   * condition rather than an answer.
+   * @type {Map<string, Promise<{parser: object|null, reason: string|null}>>}
+   */
   const byOrigin = new Map();
 
   return {
     /**
      * @param {string} rawUrl
      * @returns {Promise<{allowed: boolean, crawlDelay: number|null, reason: string|null,
-     *   fetched: boolean}>} `fetched` is true only when this call had to request
-     *   robots.txt, which lets the caller decide whether any load was added
+     *   fetched: boolean, unavailable: boolean}>} `fetched` is true only when this
+     *   call had to request robots.txt, which lets the caller decide whether any
+     *   load was added. `unavailable` marks a refusal because robots.txt could
+     *   not be read, as opposed to robots.txt saying no, so the caller can try
+     *   again on a later run instead of treating it as settled
      */
     async check(rawUrl) {
       let url;
@@ -42,7 +49,7 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
 
       // No parser means robots.txt could not be read. Refusing is the only safe
       // reading: we have no permission to assume permission.
-      if (!parser) return deny(reason, fetched);
+      if (!parser) return { ...deny(reason, fetched), unavailable: true };
 
       // robots-parser returns undefined for a url outside the robots.txt origin,
       // which must never be mistaken for permission.
@@ -60,6 +67,7 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
         crawlDelay: typeof seconds === "number" ? Math.round(seconds * 1000) : null,
         reason: null,
         fetched,
+        unavailable: false,
       };
     },
   };
@@ -149,5 +157,5 @@ async function cancel(response) {
 }
 
 function deny(reason, fetched = false) {
-  return { allowed: false, crawlDelay: null, reason, fetched };
+  return { allowed: false, crawlDelay: null, reason, fetched, unavailable: false };
 }

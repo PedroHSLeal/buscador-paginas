@@ -223,24 +223,39 @@ test("crawl refuses a user agent with no contact address", async () => {
   });
 });
 
-test("crawl skips a host whose robots.txt cannot be read", async () => {
+test("crawl does not fetch a host whose robots.txt cannot be read, and retries it next run", async () => {
   await withTempDir(async (dir) => {
     const out = join(dir, "ws");
     const requested = [];
+    let robotsUp = false;
 
     await withServer((req, res) => {
       requested.push(req.url);
-      res.writeHead(req.url === "/robots.txt" ? 503 : 200, { "content-type": "text/html" });
-      res.end(req.url === "/robots.txt" ? "down" : readableHtml());
+      if (req.url === "/robots.txt") {
+        res.writeHead(robotsUp ? 200 : 503, { "content-type": "text/plain" });
+        res.end(robotsUp ? "User-agent: *\n" : "down");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readableHtml());
     }, async (base) => {
       const listFile = join(dir, "urls.txt");
       await writeFile(listFile, `${base}/a\n`);
+      const args = ["--file", listFile, "--out", out, "--user-agent", UA];
 
-      const { code, stdout } = await cli(["--file", listFile, "--out", out, "--user-agent", UA]);
+      const first = await cli(args);
 
-      assert.equal(code, 0, stdout);
-      assert.match(stdout, /1 skipped by robots\.txt/);
+      assert.equal(first.code, 0, first.stdout);
+      assert.match(first.stdout, /0 saved, 1 failed, 0 skipped by robots\.txt/);
       assert.ok(!requested.includes("/a"), "must not crawl when robots.txt is unreadable");
+
+      robotsUp = true;
+      const second = await cli(args);
+
+      assert.equal(second.code, 0, second.stdout);
+      assert.match(second.stdout, /1 known urls fetched again/);
+      assert.match(second.stdout, /1 saved, 0 failed/);
+      assert.ok(requested.includes("/a"), "the next run must try the host again");
     });
   });
 });

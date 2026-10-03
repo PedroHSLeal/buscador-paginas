@@ -34,6 +34,7 @@ test("createRobotsGate refuses a disallowed path", async () => {
     const decision = await gate(base).check(`${base}/private/secret`);
 
     assert.equal(decision.allowed, false);
+    assert.equal(decision.unavailable, false, "a refusal is an answer, not an outage");
     assert.match(decision.reason, /robots/i);
   });
 });
@@ -90,6 +91,7 @@ test("createRobotsGate skips a host whose robots.txt returns a server error", as
     const decision = await gate(base).check(`${base}/anything`);
 
     assert.equal(decision.allowed, false, "an unreadable robots.txt must not mean open season");
+    assert.equal(decision.unavailable, true);
     assert.match(decision.reason, /503|unavailable|could not/i);
   });
 });
@@ -101,6 +103,7 @@ test("createRobotsGate skips a host whose robots.txt times out", async () => {
     const decision = await gate(base, { timeout: 200 }).check(`${base}/anything`);
 
     assert.equal(decision.allowed, false);
+    assert.equal(decision.unavailable, true);
   });
 });
 
@@ -108,6 +111,7 @@ test("createRobotsGate skips a host that cannot be reached at all", async () => 
   const decision = await gate("http://127.0.0.1:1").check("http://127.0.0.1:1/a");
 
   assert.equal(decision.allowed, false);
+  assert.equal(decision.unavailable, true);
 });
 
 test("createRobotsGate fetches robots.txt once per origin", async () => {

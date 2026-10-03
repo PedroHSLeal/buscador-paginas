@@ -52,13 +52,17 @@ async function main() {
 
 async function crawl(config, paths) {
   const db = await loadDatabase(paths.db);
-  const { targets, unusable, duplicates, alreadyKnown } = await prepareTargets(config.file, db);
+  const { targets, unusable, duplicates, alreadyKnown, retried } = await prepareTargets(config.file, db);
 
   console.log(
-    `${targets.length} new urls to fetch `
+    `${targets.length - retried} new urls to fetch `
     + `(${alreadyKnown} already known, ${duplicates} duplicates, ${unusable.length} unusable, `
     + `concurrency ${config.concurrency})`,
   );
+
+  if (retried > 0) {
+    console.log(`  ${retried} known urls fetched again: robots.txt was unavailable last time`);
+  }
 
   for (const line of unusable) {
     console.log(`  unusable url skipped: ${line}`);

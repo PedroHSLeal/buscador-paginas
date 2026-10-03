@@ -201,12 +201,11 @@ test("helpText advises a contact address in the user agent", () => {
   assert.match(helpText(), /contact/i);
 });
 
-test("helpText states that an unreachable robots.txt means the host is skipped", () => {
+test("helpText states that an unreachable robots.txt means the host is not crawled", () => {
   const help = helpText();
 
-  assert.match(help, /robots\.txt/);
-  assert.match(help, /skipped/i);
-
+  assert.match(help, /robots\.txt cannot be fetched, that host is not crawled/);
+  assert.match(help, /tried again on the next run/i);
 });
 
 test("versionText is the package version", () => {

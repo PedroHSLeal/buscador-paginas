@@ -263,7 +263,8 @@ CRAWLING RESPONSIBLY
   robots.txt specifies a larger Crawl-delay. --concurrency is the total across
   all hosts, so many hosts progress in parallel while no single host is hit hard.
 
-  If robots.txt cannot be fetched, that host is skipped rather than crawled.
+  If robots.txt cannot be fetched, that host is not crawled; its urls are
+  recorded as failed and tried again on the next run.
 
   --user-agent must carry a contact url or email so operators can reach you:
 

@@ -3,7 +3,7 @@ import { basename } from "node:path";
 
 import { fetchPage } from "./crawl.mjs";
 import { indexedHeaderFields } from "./headers.mjs";
-import { hasEntry, makeEntry, putEntry, saveDatabase } from "./links-db.mjs";
+import { hasEntry, isAwaitingRobots, makeEntry, putEntry, saveDatabase } from "./links-db.mjs";
 import { withRetry } from "./retry.mjs";
 import { createRobotsGate } from "./robots.mjs";
 import { runHostAware } from "./scheduler.mjs";
@@ -18,7 +18,9 @@ export const MAX_REDIRECTS = 10;
  * @param {string} filePath
  * @param {object} db
  * @returns {Promise<{targets: Array<{sourceUrl: string, url: string, key: string}>,
- *   unusable: string[], duplicates: number, alreadyKnown: number}>}
+ *   unusable: string[], duplicates: number, alreadyKnown: number, retried: number}>}
+ *   `retried` counts known URLs fetched again because robots.txt was
+ *   unavailable last time; they are included in `targets`
  */
 export async function prepareTargets(filePath, db) {
   let content;
@@ -36,6 +38,7 @@ export async function prepareTargets(filePath, db) {
   const seen = new Set();
   let duplicates = 0;
   let alreadyKnown = 0;
+  let retried = 0;
 
   for (const line of content.split("\n")) {
     const sourceUrl = line.trim();
@@ -57,7 +60,9 @@ export async function prepareTargets(filePath, db) {
 
     // O(1) per URL. The previous implementation rebuilt a list of every known
     // URL and scanned it, which was quadratic across a large run.
-    if (hasEntry(db, key)) {
+    if (isAwaitingRobots(db, key)) {
+      retried++;
+    } else if (hasEntry(db, key)) {
       alreadyKnown++;
       continue;
     }
@@ -65,7 +70,7 @@ export async function prepareTargets(filePath, db) {
     targets.push({ sourceUrl, url, key });
   }
 
-  return { targets, unusable, duplicates, alreadyKnown };
+  return { targets, unusable, duplicates, alreadyKnown, retried };
 }
 
 /**
@@ -105,7 +110,11 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
 
       if (!permission.allowed) {
         return {
-          entry: skippedEntry(target, permission.reason),
+          // An unreadable robots.txt is an outage, not an answer: record it as
+          // a failure the next run will retry, not as a refusal.
+          entry: permission.unavailable
+            ? failedEntry(target, { name: "RobotsUnavailable", message: permission.reason })
+            : skippedEntry(target, permission.reason),
           crawlDelay: null,
           // Only the robots.txt fetch itself, if it happened here, touched the host.
           contacted: permission.fetched,

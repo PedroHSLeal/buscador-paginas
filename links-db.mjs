@@ -135,6 +135,19 @@ export function hasEntry(db, key) {
   return Object.hasOwn(db.entries, key);
 }
 
+/**
+ * Whether a known URL should still be fetched on this run. An entry recorded
+ * because robots.txt could not be read says nothing about the page itself: the
+ * host was down or unreachable, and nothing was requested. Treating it as
+ * settled would lose the whole host for good after one bad moment.
+ *
+ * @returns {boolean}
+ */
+export function isAwaitingRobots(db, key) {
+  const entry = db.entries[key];
+  return entry?.status === "failed" && entry.error?.name === "RobotsUnavailable";
+}
+
 export function putEntry(db, key, entry) {
   db.entries[key] = entry;
 }

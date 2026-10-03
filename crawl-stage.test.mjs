@@ -102,6 +102,29 @@ test("prepareTargets skips urls already present in the database", async () => {
   });
 });
 
+test("prepareTargets fetches again a url left unfetched because robots.txt was unavailable", async () => {
+  await withTempDir(async (dir) => {
+    const db = emptyDatabase();
+    putEntry(db, urlKey("https://x.com/a"), makeEntry({
+      url: "https://x.com/a",
+      status: "failed",
+      error: { name: "RobotsUnavailable", message: "robots.txt unavailable: HTTP 503" },
+    }));
+    putEntry(db, urlKey("https://x.com/b"), makeEntry({
+      url: "https://x.com/b",
+      status: "failed",
+      error: { name: "HttpError", message: "HTTP 500" },
+    }));
+    const file = await urlFile(dir, ["https://x.com/a", "https://x.com/b"]);
+
+    const result = await prepareTargets(file, db);
+
+    assert.deepEqual(result.targets.map(t => t.url), ["https://x.com/a"]);
+    assert.equal(result.retried, 1);
+    assert.equal(result.alreadyKnown, 1);
+  });
+});
+
 test("prepareTargets reports a missing input file clearly", async () => {
   await assert.rejects(
     () => prepareTargets(join("no", "such", "file.txt"), emptyDatabase()),
@@ -344,11 +367,13 @@ test("runCrawlStage skips a host whose robots.txt is unavailable", async () => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<p>x</p>");
     }, async (base) => {
+      const url = `${base}/a`;
       const report = await runCrawlStage({
-        targets: [target(`${base}/a`)], db, paths, config: config(), log: silent,
+        targets: [target(url)], db, paths, config: config(), log: silent,
       });
 
-      assert.deepEqual(report, { attempted: 1, saved: 0, failed: 0, skipped: 1 });
+      assert.deepEqual(report, { attempted: 1, saved: 0, failed: 1, skipped: 0 });
+      assert.equal(db.entries[urlKey(url)].error.name, "RobotsUnavailable");
       assert.ok(!requested.includes("/a"), "must not crawl a host with an unreadable robots.txt");
     });
   });
