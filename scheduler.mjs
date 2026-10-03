@@ -25,7 +25,8 @@
  *   return false when a result contacted nothing, so it does not reserve the
  *   host's rate-limit window
  * @param {() => number} [options.now]
- * @param {(ms: number) => Promise<void>} [options.sleep]
+ * @param {(ms: number, signal: AbortSignal) => Promise<void>} [options.sleep]
+ *   resolves after `ms`, or early once `signal` aborts
  */
 export async function runHostAware(targets, {
   concurrency,
@@ -57,21 +58,18 @@ export async function runHostAware(targets, {
   let wake = null;
 
   while (remaining > 0) {
-    let started = false;
-
     while (inFlight < concurrency) {
       const host = nextEligibleHost();
       if (!host) break;
 
       start(host);
-      started = true;
     }
 
     if (remaining === 0) break;
 
-    // Nothing could start: either everything is in flight, or every idle host is
-    // still inside its delay window. Wait for whichever comes first.
-    await waitForProgress(started);
+    // Nothing more can start: either the concurrency cap is reached, or every
+    // idle host is still inside its delay window. Wait for whichever ends first.
+    await waitForProgress();
   }
 
   await collectorChain;
@@ -136,21 +134,27 @@ export async function runHostAware(targets, {
   }
 
   /**
-   * Blocks until a request finishes, or until the soonest host cooldown expires
-   * when nothing is in flight. Without the timer the loop would deadlock while
-   * every host waits out its delay.
+   * Blocks until a request finishes or the soonest idle host's cooldown
+   * expires, whichever comes first. Waiting only for completions would leave a
+   * host whose window has opened idle for as long as some other host's slow
+   * request takes, so one slow host would hold up all the others.
    */
-  function waitForProgress(startedSomething) {
-    if (inFlight === 0 && !startedSomething) {
-      const soonest = earliestReadyTime();
-      if (soonest !== null) return sleep(Math.max(0, soonest - now()));
-    }
+  function waitForProgress() {
+    // At the concurrency cap a freed host cannot start anyway, so only a
+    // completion can unblock the loop.
+    const soonest = inFlight < concurrency ? earliestReadyTime() : null;
 
     return new Promise((resolve) => {
-      wake = () => {
-        wake = null;
+      const timer = soonest === null ? null : new AbortController();
+
+      const done = () => {
+        if (wake === done) wake = null;
+        timer?.abort();
         resolve();
       };
+
+      wake = done;
+      if (timer) sleep(Math.max(0, soonest - now()), timer.signal).then(done);
     });
   }
 
@@ -191,6 +195,13 @@ function groupByHost(targets) {
   return queues;
 }
 
-function defaultSleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+/** Cancelled timers are cleared, so a finished run leaves none keeping the process alive. */
+function defaultSleep(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
 }

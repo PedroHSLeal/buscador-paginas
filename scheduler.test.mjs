@@ -282,3 +282,23 @@ test("runHostAware groups by host, so ports and schemes separate correctly", asy
   assert.equal(maxSameHost, 1);
   assert.equal(active.size, 2, "different ports must be tracked as different hosts");
 });
+
+test("runHostAware starts a host whose delay has passed while another host is still busy", async () => {
+  const started = Date.now();
+  const startedAt = {};
+
+  // b.com's second request is due 50ms in, long before slow.com finishes.
+  await runHostAware(targets("https://slow.com/1", "https://b.com/1", "https://b.com/2"), {
+    concurrency: 4,
+    perHostDelay: 50,
+    worker: async ({ url }) => {
+      startedAt[url] = Date.now() - started;
+      if (url.includes("slow")) await new Promise(resolve => setTimeout(resolve, 600));
+    },
+  });
+
+  assert.ok(
+    startedAt["https://b.com/2"] < 400,
+    `b.com/2 waited on slow.com, starting at ${startedAt["https://b.com/2"]}ms`,
+  );
+});
