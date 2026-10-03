@@ -101,6 +101,31 @@ test("loadDatabase reports a corrupt database clearly", async () => {
   });
 });
 
+test("loadDatabase refuses valid json that is not an object", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.json");
+
+    for (const [text, found] of [["null", /null/], ["[]", /array/], ['"x"', /string/]]) {
+      await writeFile(dbPath, text);
+
+      await assert.rejects(() => loadDatabase(dbPath), /links-db\.json is not a database/);
+      await assert.rejects(() => loadDatabase(dbPath), found);
+    }
+  });
+});
+
+test("loadDatabase refuses a current-version database without entries", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.json");
+
+    for (const doc of [{ version: 2 }, { version: 2, entries: null }, { version: 2, entries: [] }]) {
+      await writeFile(dbPath, JSON.stringify(doc));
+
+      await assert.rejects(() => loadDatabase(dbPath), /links-db\.json is damaged: "entries"/);
+    }
+  });
+});
+
 test("saveDatabase leaves no temporary file behind", async () => {
   await withTempDir(async (dir) => {
     const dbPath = join(dir, "links-db.json");

@@ -13,6 +13,8 @@ export class DatabaseVersionError extends Error {
   }
 }
 
+const MISSING = Symbol("missing");
+
 /** @returns {{version: number, entries: Record<string, object>}} */
 export function emptyDatabase() {
   return { version: DB_VERSION, entries: {} };
@@ -70,10 +72,19 @@ export function makeEntry({
 export async function loadDatabase(dbPath) {
   const raw = await readRawDatabase(dbPath);
 
-  if (raw === null) {
+  if (raw === MISSING) {
     const db = emptyDatabase();
     await saveDatabase(dbPath, db);
     return db;
+  }
+
+  // Valid JSON is not necessarily a database: `null`, an array or a string
+  // would otherwise crash on the first property access with a TypeError that
+  // names nothing.
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      `${basename(dbPath)} is not a database: expected a JSON object, found ${describeJson(raw)}.`,
+    );
   }
 
   if (raw.version === undefined) {
@@ -89,7 +100,24 @@ export async function loadDatabase(dbPath) {
     );
   }
 
+  if (!isPlainObject(raw.entries)) {
+    throw new Error(
+      `${basename(dbPath)} is damaged: "entries" should be an object, found ${describeJson(raw.entries)}.`,
+    );
+  }
+
   return raw;
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function describeJson(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (value === undefined) return "nothing";
+  return `a ${typeof value}`;
 }
 
 /**
@@ -97,14 +125,16 @@ export async function loadDatabase(dbPath) {
  * inspect the version before deciding whether to accept it.
  *
  * @param {string} dbPath
- * @returns {Promise<object|null>} null when the file does not exist
+ * @returns {Promise<unknown>} the parsed JSON, or MISSING when there is no file.
+ *   A sentinel rather than null, because a file containing `null` is damaged,
+ *   not absent, and must not be replaced with an empty database.
  */
 async function readRawDatabase(dbPath) {
   let text;
   try {
     text = await readFile(dbPath, "utf8");
   } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT") return MISSING;
     throw error;
   }
 
