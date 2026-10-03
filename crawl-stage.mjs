@@ -9,6 +9,9 @@ import { createRobotsGate } from "./robots.mjs";
 import { runHostAware } from "./scheduler.mjs";
 import { normalizeUrl, urlKey } from "./url.mjs";
 
+/** Redirect hops followed before giving up, the same limit browsers use. */
+export const MAX_REDIRECTS = 10;
+
 /**
  * Reads the URL list and works out what actually needs fetching.
  *
@@ -74,6 +77,10 @@ export async function prepareTargets(filePath, db) {
  *      `--per-host-delay` and any Crawl-delay robots.txt asks for.
  *   3. Transient failures are retried with backoff, honouring Retry-After.
  *
+ * A redirect is not followed inside the request. Each hop goes back through the
+ * scheduler as its own target, so all three policies apply to the host it
+ * lands on, not only to the host the URL list named.
+ *
  * Fetching and file writes happen in parallel across hosts; database mutation and
  * checkpointing run in the scheduler's serialized collector, so there is a single
  * writer.
@@ -92,12 +99,13 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     concurrency: config.concurrency,
     perHostDelay: config.perHostDelay,
 
-    worker: async ({ sourceUrl, url, key }) => {
+    worker: async (target) => {
+      const { url, key } = target;
       const permission = await gate.check(url);
 
       if (!permission.allowed) {
         return {
-          entry: skippedEntry({ sourceUrl, url }, permission.reason),
+          entry: skippedEntry(target, permission.reason),
           crawlDelay: null,
           // Only the robots.txt fetch itself, if it happened here, touched the host.
           contacted: permission.fetched,
@@ -110,6 +118,14 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
         log: (message) => log(`${url}: ${message}`),
       });
 
+      if (outcome.location) {
+        return {
+          ...redirectStep(target, outcome),
+          crawlDelay: permission.crawlDelay,
+          contacted: true,
+        };
+      }
+
       if (outcome.headers) {
         await writeFile(paths.headersFile(key), JSON.stringify(outcome.headers));
       }
@@ -118,11 +134,14 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
       }
 
       return {
-        entry: toEntry({ sourceUrl, url, outcome }),
+        entry: toEntry(target, outcome),
         crawlDelay: permission.crawlDelay,
         contacted: true,
       };
     },
+
+    // A redirect continues as a new target under the host it points to.
+    followUp: (result) => result.value?.next ?? null,
 
     // Lets robots.txt widen the gap for this host as soon as we learn about it.
     delayFromResult: (result) => result.value?.crawlDelay ?? null,
@@ -143,7 +162,7 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
         });
 
       if (!result.ok) {
-        log(`unexpected error for ${target.url}: ${result.error?.message ?? result.error}`);
+        log(`unexpected error for ${entryUrlOf(target)}: ${result.error?.message ?? result.error}`);
       }
 
       putEntry(db, target.key, entry);
@@ -165,13 +184,57 @@ function statusCounter(status) {
   return "failed";
 }
 
-function toEntry({ sourceUrl, url, outcome }) {
+/**
+ * Turns a redirect into the next hop to schedule, or into a failed entry when
+ * the chain is too long or points somewhere this crawler cannot fetch.
+ *
+ * A hop keeps the original entry's identity: `entryUrl` and `key` stay those of
+ * the URL from the list, while `url` moves to the hop being fetched.
+ */
+function redirectStep(target, outcome) {
+  const hops = (target.hops ?? 0) + 1;
+  const next = normalizeUrl(outcome.location);
+
+  if (!next) {
+    return {
+      entry: toEntry(target, {
+        ...outcome,
+        error: { name: "UnsupportedRedirect", message: `redirect to unsupported url ${outcome.location}` },
+      }),
+    };
+  }
+
+  if (hops > MAX_REDIRECTS) {
+    return {
+      entry: toEntry(target, {
+        ...outcome,
+        error: { name: "TooManyRedirects", message: `more than ${MAX_REDIRECTS} redirects` },
+      }),
+    };
+  }
+
+  return {
+    next: { ...target, entryUrl: entryUrlOf(target), url: next, hops },
+  };
+}
+
+/** The normalized URL from the list, which identifies the entry across hops. */
+function entryUrlOf(target) {
+  return target.entryUrl ?? target.url;
+}
+
+/** Where the entry's content actually came from, when that differs from its url. */
+function redirectUrlOf(target) {
+  return target.entryUrl ? target.url : null;
+}
+
+function toEntry(target, outcome) {
   const { contentType, etag, lastModified } = indexedHeaderFields(outcome.headers);
 
   return makeEntry({
-    url,
-    sourceUrl,
-    redirectUrl: outcome.redirectUrl,
+    url: entryUrlOf(target),
+    sourceUrl: target.sourceUrl,
+    redirectUrl: redirectUrlOf(target),
     status: outcome.ok ? "saved" : "failed",
     httpStatus: outcome.httpStatus,
     contentType: outcome.contentType ?? contentType,
@@ -187,20 +250,27 @@ function toEntry({ sourceUrl, url, outcome }) {
  * not permitted to fetch it. Keeping it distinct means a report can tell
  * "the site said no" apart from "the site is broken".
  */
-function skippedEntry({ sourceUrl, url }, reason) {
+function skippedEntry(target, reason) {
   return makeEntry({
-    url,
-    sourceUrl,
+    url: entryUrlOf(target),
+    sourceUrl: target.sourceUrl,
+    redirectUrl: redirectUrlOf(target),
     status: "skipped",
     fetchedAt: new Date().toISOString(),
-    error: { name: "RobotsDisallowed", message: reason ?? "not permitted by robots.txt" },
+    error: {
+      name: "RobotsDisallowed",
+      message: target.entryUrl
+        ? `redirect to ${target.url}: ${reason ?? "not permitted by robots.txt"}`
+        : reason ?? "not permitted by robots.txt",
+    },
   });
 }
 
-function failedEntry({ sourceUrl, url }, error) {
+function failedEntry(target, error) {
   return makeEntry({
-    url,
-    sourceUrl,
+    url: entryUrlOf(target),
+    sourceUrl: target.sourceUrl,
+    redirectUrl: redirectUrlOf(target),
     status: "failed",
     fetchedAt: new Date().toISOString(),
     error,

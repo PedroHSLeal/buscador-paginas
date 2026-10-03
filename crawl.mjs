@@ -12,13 +12,17 @@ const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
  * underlying error preserved. The previous implementation caught errors and
  * discarded them, which left failed URLs with no explanation.
  *
+ * Redirects are reported, not followed: `location` holds the absolute target.
+ * Following them here would let a request reach a host that robots.txt and the
+ * per-host rate limit never saw, so the caller schedules each hop itself.
+ *
  * @param {string} url
  * @param {object} options
  * @param {number} [options.timeout=30000] milliseconds before the request aborts
  * @param {number} [options.maxBytes=10485760] largest body to read
  * @param {string} [options.userAgent]
  * @returns {Promise<{ok: boolean, httpStatus: number|null, contentType: string|null,
- *   redirectUrl: string|null, headers: Record<string,string>|null, html: string|null,
+ *   location: string|null, headers: Record<string,string>|null, html: string|null,
  *   error: {name: string, message: string}|null}>}
  */
 export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, userAgent } = {}) {
@@ -26,7 +30,7 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
 
   try {
     response = await fetch(url, {
-      redirect: "follow",
+      redirect: "manual",
       signal: AbortSignal.timeout(timeout),
       headers: {
         "user-agent": userAgent,
@@ -43,9 +47,29 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
   const base = {
     httpStatus: response.status,
     contentType,
-    redirectUrl: response.redirected ? response.url : null,
     headers: sanitizeHeaders(headersToObject(response.headers)),
   };
+
+  const location = isRedirect(response.status) ? response.headers.get("location") : null;
+  if (location !== null) {
+    await discard(response);
+
+    let target;
+    try {
+      target = new URL(location, url).href;
+    } catch {
+      return outcome({
+        ...base,
+        error: { name: "InvalidRedirect", message: `cannot resolve redirect location ${location}` },
+      });
+    }
+
+    return outcome({
+      ...base,
+      location: target,
+      error: { name: "Redirect", message: `HTTP ${response.status} to ${target}` },
+    });
+  }
 
   if (!response.ok) {
     await discard(response);
@@ -177,6 +201,10 @@ function isKnownEncoding(label) {
   }
 }
 
+function isRedirect(status) {
+  return [301, 302, 303, 307, 308].includes(status);
+}
+
 /** A missing content-type is accepted: rejecting it would drop pages that work. */
 function isHtml(contentType) {
   if (!contentType) return true;
@@ -201,7 +229,7 @@ function outcome(fields) {
     ok: false,
     httpStatus: null,
     contentType: null,
-    redirectUrl: null,
+    location: null,
     headers: null,
     html: null,
     error: null,

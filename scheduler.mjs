@@ -21,6 +21,11 @@
  * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
  *   lets a result raise the delay for its host, for example after reading
  *   Crawl-delay from robots.txt
+ * @param {(result: {ok: boolean, value?: R}, target: T) => (T & {url: string})|null} [options.followUp]
+ *   returns a further target to run in place of reporting this result, for
+ *   example the next hop of a redirect. It is queued under its own host, so it
+ *   gets that host's serialization and delay, and `onResult` fires only for the
+ *   last target in the chain, with the original index.
  * @param {(result: {ok: boolean, value?: R}) => boolean} [options.shouldDelay]
  *   return false when a result contacted nothing, so it does not reserve the
  *   host's rate-limit window
@@ -34,6 +39,7 @@ export async function runHostAware(targets, {
   worker,
   onResult,
   delayFromResult,
+  followUp,
   shouldDelay,
   now = Date.now,
   sleep = defaultSleep,
@@ -42,14 +48,16 @@ export async function runHostAware(targets, {
     throw new TypeError("runHostAware requires a worker function");
   }
 
-  const queues = groupByHost(targets);
-  const hosts = [...queues.keys()];
-
+  /** Pending work per host. */
+  const queues = new Map();
+  const hosts = [];
   /** Earliest time each host may be contacted again. */
-  const readyAt = new Map(hosts.map(host => [host, 0]));
+  const readyAt = new Map();
   const busy = new Set();
   /** Per-host delay, raised when a result asks for more. */
-  const delays = new Map(hosts.map(host => [host, perHostDelay]));
+  const delays = new Map();
+
+  targets.forEach((target, index) => enqueue(target, index));
 
   let cursor = 0;
   let inFlight = 0;
@@ -95,6 +103,19 @@ export async function runHostAware(targets, {
     return null;
   }
 
+  function enqueue(target, index) {
+    const host = hostOf(target.url, index);
+
+    if (!queues.has(host)) {
+      queues.set(host, []);
+      hosts.push(host);
+      readyAt.set(host, 0);
+      delays.set(host, perHostDelay);
+    }
+
+    queues.get(host).push({ target, index });
+  }
+
   function start(host) {
     const { target, index } = queues.get(host).shift();
 
@@ -121,6 +142,14 @@ export async function runHostAware(targets, {
 
       busy.delete(host);
       inFlight--;
+
+      const next = followUp?.(result, target) ?? null;
+      if (next) {
+        enqueue(next, index);
+        wake?.();
+        return;
+      }
+
       remaining--;
 
       if (onResult) {
@@ -177,22 +206,12 @@ export async function runHostAware(targets, {
  * rate limited separately. An unparseable url becomes its own group rather than
  * aborting the run; the worker will report the failure.
  */
-function groupByHost(targets) {
-  const queues = new Map();
-
-  targets.forEach((target, index) => {
-    let host;
-    try {
-      host = new URL(target.url).host;
-    } catch {
-      host = `\u0000invalid:${index}`;
-    }
-
-    if (!queues.has(host)) queues.set(host, []);
-    queues.get(host).push({ target, index });
-  });
-
-  return queues;
+function hostOf(url, index) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return `\u0000invalid:${index}`;
+  }
 }
 
 /** Cancelled timers are cleared, so a finished run leaves none keeping the process alive. */

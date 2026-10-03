@@ -110,6 +110,10 @@ This crawler is built to be a good citizen of other people's servers.
 - **`--user-agent` must carry a contact URL or email.** A crawler nobody can
   reach can only be blocked, not asked to slow down. The tool refuses to start
   without one.
+- **Redirects are scheduled like any other request.** Each hop is checked
+  against the `robots.txt` of the host it points to and waits for that host's
+  rate limit, so redirects cannot reach a host the crawler would otherwise
+  refuse or hit harder. Chains longer than 10 hops are recorded as failures.
 - **Retries are conservative.** Timeouts, `429` and `5xx` are retried with
   exponential backoff and jitter, honouring `Retry-After` when the server sends
   it. Any other `4xx` is a settled answer and is never retried.

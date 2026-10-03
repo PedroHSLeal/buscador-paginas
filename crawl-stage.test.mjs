@@ -580,3 +580,99 @@ test("runCrawlStage gives up after the retry budget and records the failure", as
     });
   });
 });
+
+// --- runCrawlStage: redirects ------------------------------------------------
+
+test("runCrawlStage checks robots.txt on the host a redirect leads to", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    const requestedOnB = [];
+
+    await withServer((req, res) => {
+      requestedOnB.push(req.url);
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\nDisallow: /private/\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }, async (hostB) => {
+      await withServer(withRobots((req, res) => {
+        res.writeHead(301, { location: `${hostB}/private/page` });
+        res.end();
+      }), async (hostA) => {
+        const url = `${hostA}/start`;
+
+        const report = await runCrawlStage({
+          targets: [target(url)], db, paths, config: config(), log: silent,
+        });
+
+        const entry = db.entries[urlKey(url)];
+        assert.deepEqual(report, { attempted: 1, saved: 0, failed: 0, skipped: 1 });
+        assert.equal(entry.status, "skipped");
+        assert.equal(entry.url, url, "the entry keeps the url from the list as its identity");
+        assert.equal(entry.redirectUrl, `${hostB}/private/page`);
+        assert.ok(
+          !requestedOnB.includes("/private/page"),
+          `a redirect must not reach a disallowed url, saw ${JSON.stringify(requestedOnB)}`,
+        );
+      });
+    });
+  });
+});
+
+test("runCrawlStage rate limits the host redirects lead to", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    const times = [];
+
+    await withServer(withRobots((req, res) => {
+      times.push(Date.now());
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }), async (hostB) => {
+      await withServer(withRobots((req, res) => {
+        res.writeHead(302, { location: `${hostB}${req.url}` });
+        res.end();
+      }), async (hostA) => {
+        // Three hosts' worth of urls that all funnel into hostB.
+        const targets = ["/a", "/b", "/c"].map(p => target(`${hostA}${p}`));
+
+        const report = await runCrawlStage({
+          targets, db, paths, config: config({ perHostDelay: 150, concurrency: 8 }), log: silent,
+        });
+
+        assert.equal(report.saved, 3);
+        assert.equal(times.length, 3);
+        for (let i = 1; i < times.length; i++) {
+          const gap = times[i] - times[i - 1];
+          assert.ok(gap >= 120, `redirected request ${i} came ${gap}ms after the last, expected 150ms`);
+        }
+      });
+    });
+  });
+});
+
+test("runCrawlStage gives up on a redirect loop", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+
+    await withServer(withRobots((req, res) => {
+      res.writeHead(302, { location: req.url === "/a" ? "/b" : "/a" });
+      res.end();
+    }), async (base) => {
+      const url = `${base}/a`;
+
+      const report = await runCrawlStage({
+        targets: [target(url)], db, paths, config: config(), log: silent,
+      });
+
+      assert.deepEqual(report, { attempted: 1, saved: 0, failed: 1, skipped: 0 });
+      assert.equal(db.entries[urlKey(url)].error.name, "TooManyRedirects");
+    });
+  });
+});

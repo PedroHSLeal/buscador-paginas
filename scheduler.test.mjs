@@ -302,3 +302,19 @@ test("runHostAware starts a host whose delay has passed while another host is st
     `b.com/2 waited on slow.com, starting at ${startedAt["https://b.com/2"]}ms`,
   );
 });
+
+test("runHostAware runs a follow-up under its own host and reports only the last step", async () => {
+  const seen = [];
+  const reported = [];
+
+  await runHostAware(targets("https://a.com/1"), {
+    concurrency: 2,
+    perHostDelay: 0,
+    worker: async ({ url }) => { seen.push(url); return url; },
+    followUp: (result, target) => (target.url === "https://a.com/1" ? { url: "https://b.com/1" } : null),
+    onResult: async (result, target, index) => { reported.push([target.url, index]); },
+  });
+
+  assert.deepEqual(seen, ["https://a.com/1", "https://b.com/1"]);
+  assert.deepEqual(reported, [["https://b.com/1", 0]]);
+});

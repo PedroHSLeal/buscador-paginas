@@ -167,8 +167,11 @@ test("fetchPage accepts a body exactly at the limit", async () => {
   });
 });
 
-test("fetchPage records the redirect target", async () => {
+test("fetchPage reports a redirect instead of following it", async () => {
+  const requested = [];
+
   await withServer((req, res) => {
+    requested.push(req.url);
     if (req.url === "/final") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<p>final</p>");
@@ -179,18 +182,22 @@ test("fetchPage records the redirect target", async () => {
   }, async (base) => {
     const result = await fetchPage(`${base}/start`, OPTIONS);
 
-    assert.equal(result.ok, true);
-    assert.equal(result.redirectUrl, `${base}/final`);
-    assert.equal(result.html, "<p>final</p>");
+    assert.equal(result.ok, false);
+    assert.equal(result.httpStatus, 302);
+    assert.equal(result.location, `${base}/final`);
+    assert.equal(result.error.name, "Redirect");
+    assert.equal(result.html, null);
   });
+
+  assert.deepEqual(requested, ["/start"], "the redirect target must be left to the caller");
 });
 
-test("fetchPage leaves redirectUrl null when there was no redirect", async () => {
+test("fetchPage leaves location null when there was no redirect", async () => {
   await withServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
     res.end("<p>x</p>");
   }, async (base) => {
-    assert.equal((await fetchPage(base, OPTIONS)).redirectUrl, null);
+    assert.equal((await fetchPage(base, OPTIONS)).location, null);
   });
 });
 
@@ -214,7 +221,7 @@ test("fetchPage always returns the same set of fields", async () => {
 
     assert.deepEqual(Object.keys(success).sort(), Object.keys(failure).sort());
     assert.deepEqual(Object.keys(success).sort(), [
-      "contentType", "error", "headers", "html", "httpStatus", "ok", "redirectUrl",
+      "contentType", "error", "headers", "html", "httpStatus", "location", "ok",
     ]);
   });
 });
