@@ -4,6 +4,14 @@ import robotsParser from "robots-parser";
 const MAX_ROBOTS_BYTES = 512 * 1024;
 
 /**
+ * Longest Crawl-delay this crawler will wait between requests to one host.
+ * Honouring an arbitrary value would let one host stall the run for days, and
+ * crawling faster than asked is not an option, so a host asking for more than
+ * this is not crawled at all.
+ */
+export const MAX_CRAWL_DELAY_MS = 60_000;
+
+/**
  * Decides whether a URL may be fetched, according to each origin's robots.txt.
  *
  * robots.txt is fetched at most once per origin per run and held in memory only.
@@ -60,11 +68,19 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
 
       if (!allowed) return deny("disallowed by robots.txt", fetched);
 
-      const seconds = parser.getCrawlDelay(userAgent);
+      const crawlDelay = crawlDelayMs(parser.getCrawlDelay(userAgent));
+
+      if (crawlDelay !== null && crawlDelay > MAX_CRAWL_DELAY_MS) {
+        return deny(
+          `robots.txt asks for a Crawl-delay of ${crawlDelay / 1000}s, `
+          + `longer than the ${MAX_CRAWL_DELAY_MS / 1000}s this crawler will wait`,
+          fetched,
+        );
+      }
 
       return {
         allowed: true,
-        crawlDelay: typeof seconds === "number" ? Math.round(seconds * 1000) : null,
+        crawlDelay,
         reason: null,
         fetched,
         unavailable: false,
@@ -132,6 +148,12 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
 
     return { parser: robotsParser(robotsUrl, text), reason: null };
   }
+}
+
+/** A missing, negative or non-numeric Crawl-delay means none was asked for. */
+function crawlDelayMs(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.round(seconds * 1000);
 }
 
 async function readCapped(response) {

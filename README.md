@@ -73,8 +73,10 @@ same option table the parser uses, so it cannot drift out of date.
 | `--help`, `-h` | — | Show help and exit. |
 | `--version` | — | Print the version and exit. |
 
-Every numeric option is validated. An invalid value is a usage error naming the
-offending flag, rather than being silently replaced by a default.
+Every numeric option is validated. It must be written as plain digits, and
+`--timeout` and `--per-host-delay` can be at most `2147483647`, the longest delay
+Node's timers can hold. An invalid value is a usage error naming the offending
+flag, rather than being silently replaced by a default.
 
 ### Exit codes
 
@@ -110,6 +112,8 @@ This crawler is built to be a good citizen of other people's servers.
   them, or longer if `robots.txt` specifies a larger `Crawl-delay`.
   `--concurrency` is the total across all hosts, so many hosts make progress in
   parallel while no single host is hit hard.
+  A host whose `Crawl-delay` is over 60 seconds is not crawled at all, since
+  going faster than asked is not an option; its URLs are recorded as `skipped`.
 - **`--user-agent` must carry a contact URL or email.** A crawler nobody can
   reach can only be blocked, not asked to slow down. The tool refuses to start
   without one.

@@ -5,6 +5,13 @@ import { parseArgs } from "node:util";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 const COMMANDS = new Set(["crawl"]);
+
+/**
+ * The longest delay Node's timers can hold. A larger value does not wait
+ * longer: Node clamps it to 1ms, so a huge --timeout would abort every request
+ * at once.
+ */
+const TIMER_MAX = 2 ** 31 - 1;
 const DEFAULT_COMMAND = "crawl";
 
 /**
@@ -35,6 +42,7 @@ const OPTIONS = {
     type: "string",
     default: "30000",
     numeric: true,
+    max: TIMER_MAX,
     describe: "Per-request timeout in milliseconds.",
     placeholder: "<ms>",
   },
@@ -56,6 +64,7 @@ const OPTIONS = {
     default: "1000",
     numeric: true,
     allowZero: true,
+    max: TIMER_MAX,
     describe: "Minimum gap between requests to the same host, unless robots.txt asks for more.",
     placeholder: "<ms>",
   },
@@ -197,12 +206,18 @@ function nonNegativeInteger(key, raw) {
   return boundedInteger(key, raw, 0);
 }
 
+/**
+ * Accepts plain decimal digits only. `Number` alone would also accept "1e3",
+ * "0x10" and " 8 ", none of which anyone means as a count of milliseconds.
+ */
 function boundedInteger(key, raw, minimum) {
-  const value = Number(raw ?? OPTIONS[key].default);
+  const text = raw ?? OPTIONS[key].default;
+  const maximum = OPTIONS[key].max ?? Number.MAX_SAFE_INTEGER;
+  const value = Number(text);
 
-  if (!Number.isInteger(value) || value < minimum) {
+  if (!/^\d+$/.test(text) || value < minimum || value > maximum) {
     throw new UsageError(
-      `--${key} must be an integer of at least ${minimum}, got ${JSON.stringify(raw)}`,
+      `--${key} must be a whole number from ${minimum} to ${maximum}, got ${JSON.stringify(raw)}`,
     );
   }
 

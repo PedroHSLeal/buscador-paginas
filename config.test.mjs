@@ -89,6 +89,26 @@ test("parseConfig rejects a fractional value for a numeric option", () => {
   assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--concurrency", "2.5"]), /--concurrency/);
 });
 
+test("parseConfig rejects numbers written as anything but plain digits", () => {
+  for (const value of ["1e3", "0x10", " 8", "+8", ""]) {
+    assert.throws(
+      () => parseConfig(["--file", "u.txt", "--user-agent", UA, "--concurrency", value]),
+      /--concurrency/,
+      `${JSON.stringify(value)} must be rejected`,
+    );
+  }
+});
+
+test("parseConfig rejects a timer value Node cannot hold", () => {
+  for (const flag of ["--timeout", "--per-host-delay"]) {
+    assert.throws(
+      () => parseConfig(["--file", "u.txt", "--user-agent", UA, flag, "10000000000"]),
+      new RegExp(`${flag}.*2147483647`),
+    );
+    assert.doesNotThrow(() => parseConfig(["--file", "u.txt", "--user-agent", UA, flag, "2147483647"]));
+  }
+});
+
 test("parseConfig rejects an unknown flag", () => {
   assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), UsageError);
   assert.throws(() => parseConfig(["--file", "u.txt", "--user-agent", UA, "--nope"]), /--nope/);

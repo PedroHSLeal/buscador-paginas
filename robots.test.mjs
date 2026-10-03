@@ -63,6 +63,31 @@ test("createRobotsGate reads Crawl-delay in milliseconds", async () => {
   });
 });
 
+test("createRobotsGate refuses a host whose Crawl-delay is longer than it will wait", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("User-agent: *\nCrawl-delay: 86400\n");
+  }, async (base) => {
+    const decision = await gate(base).check(`${base}/a`);
+
+    assert.equal(decision.allowed, false, "a day between requests would stall the whole run");
+    assert.equal(decision.unavailable, false, "this is the site's answer, not an outage");
+    assert.match(decision.reason, /Crawl-delay of 86400s/);
+  });
+});
+
+test("createRobotsGate still honours a Crawl-delay at the limit", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("User-agent: *\nCrawl-delay: 60\n");
+  }, async (base) => {
+    const decision = await gate(base).check(`${base}/a`);
+
+    assert.equal(decision.allowed, true);
+    assert.equal(decision.crawlDelay, 60_000);
+  });
+});
+
 test("createRobotsGate reports no crawl delay when robots.txt omits it", async () => {
   await withServer((req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
