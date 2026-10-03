@@ -130,11 +130,17 @@ and re-running never duplicates a page:
 ```
 pages/
   links-db.json                  index of every URL, its status and metadata
-  saved/<key>.html               the fetched HTML, exactly as received
+  saved/<key>.html               the fetched HTML, re-encoded as UTF-8
   headers/<key>.json             response headers, credential headers removed
   markdowned/<key>.md            the readable article as Markdown
   extracted/<key>.json           the readable article as structured JSON
 ```
+
+Each page is decoded using the encoding it was sent in: a byte order mark first,
+then the `charset` in `Content-Type`, then a `<meta charset>` near the top of the
+document, and UTF-8 if none of them name one. The saved HTML is that text written
+as UTF-8, so a `<meta charset>` inside it may name the original encoding rather
+than the file's.
 
 `extracted/<key>.json` is Readability's output: `title`, `byline`, `dir`, `lang`,
 `content`, `textContent`, `length`, `excerpt`, `siteName`, `publishedTime`.

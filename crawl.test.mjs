@@ -232,3 +232,51 @@ test("fetchPage decodes multi-byte characters split across chunks", async () => 
     assert.equal(result.html, "<p>café — ação</p>");
   });
 });
+
+test("fetchPage decodes a page in the charset its content-type declares", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=iso-8859-1" });
+    res.end(Buffer.from("<p>ação</p>", "latin1"));
+  }, async (base) => {
+    assert.equal((await fetchPage(base, OPTIONS)).html, "<p>ação</p>");
+  });
+});
+
+test("fetchPage falls back to a meta charset when the header has none", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(Buffer.from('<meta charset="windows-1252"><p>coração</p>', "latin1"));
+  }, async (base) => {
+    assert.equal((await fetchPage(base, OPTIONS)).html, '<meta charset="windows-1252"><p>coração</p>');
+  });
+});
+
+test("fetchPage reads the charset from an http-equiv meta tag", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, {});
+    res.end(Buffer.from(
+      '<meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"><p>não</p>',
+      "latin1",
+    ));
+  }, async (base) => {
+    assert.match((await fetchPage(base, OPTIONS)).html, /<p>não<\/p>/);
+  });
+});
+
+test("fetchPage prefers the content-type charset over a conflicting meta tag", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(Buffer.from('<meta charset="iso-8859-1"><p>ação</p>', "utf8"));
+  }, async (base) => {
+    assert.match((await fetchPage(base, OPTIONS)).html, /<p>ação<\/p>/);
+  });
+});
+
+test("fetchPage ignores an unknown charset label and decodes as utf-8", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=no-such-charset" });
+    res.end(Buffer.from("<p>ação</p>", "utf8"));
+  }, async (base) => {
+    assert.equal((await fetchPage(base, OPTIONS)).html, "<p>ação</p>");
+  });
+});
