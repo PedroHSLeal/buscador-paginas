@@ -1,6 +1,13 @@
 /** Failures that a later attempt cannot fix, whatever the status code. */
 const PERMANENT_ERRORS = new Set(["UnsupportedContentType", "ResponseTooLarge"]);
 
+/**
+ * Failures that are transient whatever the status code. A body cut off by a
+ * timeout or a dropped connection arrives with a 200 status, which on its own
+ * would look settled.
+ */
+const TRANSIENT_ERRORS = new Set(["IncompleteBody"]);
+
 const DEFAULT_BASE_DELAY = 1000;
 const DEFAULT_MAX_DELAY = 30_000;
 
@@ -8,7 +15,7 @@ const DEFAULT_MAX_DELAY = 30_000;
  * Whether a fetch outcome is worth attempting again.
  *
  * Retries are limited to conditions that are plausibly transient: timeouts,
- * network failures, 429 and 5xx. Any other 4xx is a settled answer, and
+ * network failures, bodies cut off mid-transfer, 429 and 5xx. Any other 4xx is a settled answer, and
  * repeating the request would only add load for no chance of a different result.
  *
  * @param {{ok: boolean, httpStatus: number|null, error: {name: string}|null}} outcome
@@ -16,6 +23,7 @@ const DEFAULT_MAX_DELAY = 30_000;
 export function isRetryable(outcome) {
   if (outcome.ok) return false;
   if (outcome.error && PERMANENT_ERRORS.has(outcome.error.name)) return false;
+  if (outcome.error && TRANSIENT_ERRORS.has(outcome.error.name)) return true;
 
   const status = outcome.httpStatus;
 

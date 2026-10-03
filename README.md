@@ -114,9 +114,9 @@ This crawler is built to be a good citizen of other people's servers.
   against the `robots.txt` of the host it points to and waits for that host's
   rate limit, so redirects cannot reach a host the crawler would otherwise
   refuse or hit harder. Chains longer than 10 hops are recorded as failures.
-- **Retries are conservative.** Timeouts, `429` and `5xx` are retried with
-  exponential backoff and jitter, honouring `Retry-After` when the server sends
-  it. Any other `4xx` is a settled answer and is never retried.
+- **Retries are conservative.** Timeouts, `429`, `5xx` and responses cut off
+  partway through the body are retried with exponential backoff and jitter,
+  honouring `Retry-After` when the server sends it. Any other `4xx` is a settled answer and is never retried.
 - **Non-HTML responses are rejected before the body is read**, and bodies over
   `--max-bytes` are abandoned mid-stream, so a large binary is never buffered
   into memory.

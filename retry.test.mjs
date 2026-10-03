@@ -204,3 +204,10 @@ test("withRetry reports each retry so a slow host is visible", async () => {
   assert.equal(logged.length, 1);
   assert.match(logged[0], /retry/i);
 });
+
+test("isRetryable accepts a body cut off after a 200 status", () => {
+  assert.equal(
+    isRetryable({ ok: false, httpStatus: 200, error: { name: "IncompleteBody", message: "TimeoutError: x" } }),
+    true,
+  );
+});

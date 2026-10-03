@@ -287,3 +287,18 @@ test("fetchPage ignores an unknown charset label and decodes as utf-8", async ()
     assert.equal((await fetchPage(base, OPTIONS)).html, "<p>ação</p>");
   });
 });
+
+test("fetchPage reports a body that times out mid-transfer as incomplete", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.write("<p>start of the page");
+    // Never finishes.
+  }, async (base) => {
+    const result = await fetchPage(base, { ...OPTIONS, timeout: 300 });
+
+    assert.equal(result.ok, false);
+    assert.equal(result.httpStatus, 200);
+    assert.equal(result.error.name, "IncompleteBody");
+    assert.match(result.error.message, /TimeoutError/);
+  });
+});

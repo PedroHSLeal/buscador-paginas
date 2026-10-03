@@ -676,3 +676,34 @@ test("runCrawlStage gives up on a redirect loop", async () => {
     });
   });
 });
+
+test("runCrawlStage retries a page whose body was cut off", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    let attempts = 0;
+
+    await withServer(withRobots((req, res) => {
+      attempts++;
+      res.writeHead(200, { "content-type": "text/html" });
+      if (attempts === 1) {
+        res.write("<p>partial");
+        res.destroy();
+        return;
+      }
+      res.end("<p>whole</p>");
+    }), async (base) => {
+      const url = `${base}/page`;
+
+      const report = await runCrawlStage({
+        targets: [target(url)], db, paths,
+        config: config({ maxRetries: 2, retryBaseDelay: 1 }),
+        log: silent,
+      });
+
+      assert.equal(attempts, 2);
+      assert.equal(report.saved, 1);
+      assert.equal(await readFile(paths.savedFile(urlKey(url)), "utf8"), "<p>whole</p>");
+    });
+  });
+});

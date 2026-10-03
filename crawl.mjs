@@ -94,7 +94,11 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
   try {
     bytes = await readCapped(response, maxBytes);
   } catch (error) {
-    return outcome({ ...base, error: describe(error) });
+    // The status line arrived but the body did not: a timeout or a dropped
+    // connection mid-transfer. The status alone would make this look like a
+    // settled answer, so name it for what it is and let the retry policy see it.
+    const { name, message } = describe(error);
+    return outcome({ ...base, error: { name: "IncompleteBody", message: `${name}: ${message}` } });
   }
 
   if (bytes === TOO_LARGE) {
