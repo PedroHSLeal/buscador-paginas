@@ -56,12 +56,22 @@ export function retryDelay(outcome, attempt, {
   minDelay = 0,
   jitter = Math.random,
 } = {}) {
-  const requested = retryAfterMs(outcome.headers?.["retry-after"]);
+  const requested = requestedDelay(outcome);
   if (requested !== null) return Math.max(minDelay, Math.min(requested, maxDelay));
 
   const exponential = baseDelay * 2 ** (attempt - 1);
 
   return Math.max(minDelay, Math.min(Math.round(exponential * (1 + jitter() * 0.5)), maxDelay));
+}
+
+/**
+ * How long the server asked us to wait, from its `Retry-After` header.
+ *
+ * @param {{headers?: Record<string, string>|null}} outcome
+ * @returns {number|null} milliseconds, or null when it asked for nothing usable
+ */
+export function requestedDelay(outcome) {
+  return retryAfterMs(outcome.headers?.["retry-after"]);
 }
 
 /** Handles both forms RFC 9110 allows: delay-seconds and an HTTP-date. */
@@ -84,6 +94,11 @@ function retryAfterMs(value) {
  * Calls `attempt` until it succeeds or the retry budget runs out, returning the
  * last outcome either way. Never throws on its own.
  *
+ * A `Retry-After` longer than `maxDelay` ends the retries instead of being cut
+ * short: retrying sooner than the server asked is exactly what it asked us not
+ * to do. The caller can read the request with `requestedDelay` and hold the
+ * host back for that long.
+ *
  * @template T
  * @param {() => Promise<T>} attempt
  * @param {object} options
@@ -105,6 +120,13 @@ export async function withRetry(attempt, {
 
   for (let retry = 1; retry <= maxRetries; retry++) {
     if (!isRetryable(outcome)) return outcome;
+
+    const requested = requestedDelay(outcome);
+    const longestWait = Math.max(maxDelay ?? DEFAULT_MAX_DELAY, minDelay ?? 0);
+    if (requested !== null && requested > longestWait) {
+      log?.(`giving up: the server asked to wait ${requested}ms, longer than the ${longestWait}ms retry limit`);
+      return outcome;
+    }
 
     const delay = retryDelay(outcome, retry, { baseDelay, maxDelay, minDelay, jitter });
 

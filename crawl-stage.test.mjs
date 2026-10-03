@@ -763,3 +763,34 @@ test("runCrawlStage waits the robots.txt Crawl-delay before retrying", async () 
     });
   });
 });
+
+test("runCrawlStage holds the host back for the Retry-After of a final failure", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    const times = [];
+
+    await withServer(withRobots((req, res) => {
+      times.push(Date.now());
+      if (req.url === "/busy") {
+        res.writeHead(429, { "content-type": "text/html", "retry-after": "1" });
+        res.end("slow down");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }), async (base) => {
+      await runCrawlStage({
+        targets: [target(`${base}/busy`), target(`${base}/next`)],
+        db,
+        paths,
+        config: config({ maxRetries: 0 }),
+        log: silent,
+      });
+
+      assert.equal(times.length, 2);
+      const gap = times[1] - times[0];
+      assert.ok(gap >= 900, `the next request came ${gap}ms later, inside the 1s Retry-After`);
+    });
+  });
+});

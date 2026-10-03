@@ -21,6 +21,10 @@
  * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
  *   lets a result raise the delay for its host, for example after reading
  *   Crawl-delay from robots.txt
+ * @param {(result: {ok: boolean, value?: R}) => number|null} [options.cooldownFromResult]
+ *   lets a result hold its host back once, for longer than the usual delay,
+ *   for example when the server sent Retry-After. Unlike `delayFromResult` it
+ *   does not change the delay for later requests
  * @param {(result: {ok: boolean, value?: R}, target: T) => (T & {url: string})|null} [options.followUp]
  *   returns a further target to run in place of reporting this result, for
  *   example the next hop of a redirect. It is queued under its own host, so it
@@ -39,6 +43,7 @@ export async function runHostAware(targets, {
   worker,
   onResult,
   delayFromResult,
+  cooldownFromResult,
   followUp,
   shouldDelay,
   now = Date.now,
@@ -137,7 +142,8 @@ export async function runHostAware(targets, {
       // full delay on top of its own duration. A result that contacted nothing
       // added no load, so it does not reserve the window.
       if (shouldDelay?.(result) ?? true) {
-        readyAt.set(host, now() + delays.get(host));
+        const cooldown = cooldownFromResult?.(result) ?? 0;
+        readyAt.set(host, now() + Math.max(delays.get(host), cooldown));
       }
 
       busy.delete(host);

@@ -4,13 +4,20 @@ import { basename } from "node:path";
 import { fetchPage } from "./crawl.mjs";
 import { indexedHeaderFields } from "./headers.mjs";
 import { hasEntry, isAwaitingRobots, makeEntry, putEntry, saveDatabase } from "./links-db.mjs";
-import { withRetry } from "./retry.mjs";
+import { requestedDelay, withRetry } from "./retry.mjs";
 import { createRobotsGate } from "./robots.mjs";
 import { runHostAware } from "./scheduler.mjs";
 import { normalizeUrl, urlKey } from "./url.mjs";
 
 /** Redirect hops followed before giving up, the same limit browsers use. */
 export const MAX_REDIRECTS = 10;
+
+/**
+ * Longest a server's Retry-After can hold its host back. Generous enough to
+ * honour any plausible request, while a hostile or broken value cannot stall a
+ * run indefinitely.
+ */
+export const MAX_HOST_COOLDOWN = 60 * 60 * 1000;
 
 /**
  * Reads the URL list and works out what actually needs fetching.
@@ -149,6 +156,9 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
         entry: toEntry(target, outcome),
         crawlDelay: permission.crawlDelay,
         contacted: true,
+        // A failure the server asked us to wait on keeps the rest of this
+        // host's urls waiting too, not only the retries of this one.
+        cooldown: outcome.ok ? null : hostCooldown(outcome),
       };
     },
 
@@ -157,6 +167,8 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
 
     // Lets robots.txt widen the gap for this host as soon as we learn about it.
     delayFromResult: (result) => result.value?.crawlDelay ?? null,
+
+    cooldownFromResult: (result) => result.value?.cooldown ?? null,
 
     // A url refused by robots.txt added no load, so it must not consume the
     // host's rate-limit window; otherwise a mostly-disallowed site crawls at the
@@ -188,6 +200,11 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
   });
 
   return report;
+}
+
+function hostCooldown(outcome) {
+  const requested = requestedDelay(outcome);
+  return requested === null ? null : Math.min(requested, MAX_HOST_COOLDOWN);
 }
 
 function statusCounter(status) {

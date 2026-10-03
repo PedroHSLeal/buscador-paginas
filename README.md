@@ -122,6 +122,10 @@ This crawler is built to be a good citizen of other people's servers.
   honouring `Retry-After` when the server sends it. A retry never comes sooner
   than the host's own rate limit, `--per-host-delay` or `Crawl-delay`, would
   allow. Any other `4xx` is a settled answer and is never retried.
+- **`Retry-After` is never cut short.** A wait of up to 30 seconds is honoured
+  by retrying after it. A longer one ends the retries for that URL, which is
+  recorded as failed, and holds back the rest of that host's URLs for the
+  requested time, up to an hour.
 - **Non-HTML responses are rejected before the body is read**, and bodies over
   `--max-bytes` are abandoned mid-stream, so a large binary is never buffered
   into memory.

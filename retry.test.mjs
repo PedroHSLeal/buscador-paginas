@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isRetryable, retryDelay, withRetry } from "./retry.mjs";
+import { isRetryable, requestedDelay, retryDelay, withRetry } from "./retry.mjs";
 
 /** A successful fetchPage outcome. */
 const ok = { ok: true, httpStatus: 200, headers: {}, error: null };
@@ -229,4 +229,35 @@ test("retryDelay applies the minimum even above the backoff cap", () => {
   });
 
   assert.equal(delay, 45_000);
+});
+
+test("withRetry stops instead of retrying early when Retry-After exceeds the cap", async () => {
+  let calls = 0;
+  const waits = [];
+
+  const outcome = await withRetry(async () => {
+    calls++;
+    return failure({ httpStatus: 503, headers: { "retry-after": "120" } });
+  }, { maxRetries: 3, maxDelay: 30_000, sleep: async (ms) => { waits.push(ms); } });
+
+  assert.equal(calls, 1, "retrying before the requested 120s would ignore the server");
+  assert.deepEqual(waits, []);
+  assert.equal(outcome.httpStatus, 503);
+});
+
+test("withRetry still honours a Retry-After within the cap", async () => {
+  const waits = [];
+  let calls = 0;
+
+  await withRetry(async () => {
+    calls++;
+    return calls === 1 ? failure({ httpStatus: 429, headers: { "retry-after": "2" } }) : ok;
+  }, { maxRetries: 3, maxDelay: 30_000, sleep: async (ms) => { waits.push(ms); } });
+
+  assert.deepEqual(waits, [2000]);
+});
+
+test("requestedDelay reads Retry-After in milliseconds", () => {
+  assert.equal(requestedDelay(failure({ headers: { "retry-after": "7" } })), 7000);
+  assert.equal(requestedDelay(failure({ headers: {} })), null);
 });

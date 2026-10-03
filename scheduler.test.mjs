@@ -318,3 +318,17 @@ test("runHostAware runs a follow-up under its own host and reports only the last
   assert.deepEqual(seen, ["https://a.com/1", "https://b.com/1"]);
   assert.deepEqual(reported, [["https://b.com/1", 0]]);
 });
+
+test("runHostAware holds a host back for a one-off cooldown", async () => {
+  const times = [];
+
+  await runHostAware(targets("https://a.com/1", "https://a.com/2", "https://a.com/3"), {
+    concurrency: 2,
+    perHostDelay: 0,
+    worker: async () => { times.push(Date.now()); return { cooldown: times.length === 1 ? 150 : null }; },
+    cooldownFromResult: (result) => result.value?.cooldown ?? null,
+  });
+
+  assert.ok(times[1] - times[0] >= 120, `expected the cooldown, gap ${times[1] - times[0]}ms`);
+  assert.ok(times[2] - times[1] < 100, `the cooldown must not persist, gap ${times[2] - times[1]}ms`);
+});
