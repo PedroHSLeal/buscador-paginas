@@ -77,7 +77,10 @@ async function crawl(config, paths) {
 
   const converted = await runConvertStage({ db, paths, config, log: console.log });
   await saveDatabase(paths.db, db);
-  console.log(`conversion finished: ${converted.converted} converted, ${converted.failed} unreadable`);
+  console.log(
+    `conversion finished: ${converted.converted} converted, ${converted.unreadable} unreadable, `
+    + `${converted.errors} errors`,
+  );
 
   const totals = countByStatus(db);
   console.log(

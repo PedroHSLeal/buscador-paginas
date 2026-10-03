@@ -29,7 +29,7 @@ test("runConvertStage writes markdown and extracted json for a readable page", a
 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
-    assert.deepEqual(report, { attempted: 1, converted: 1, failed: 0 });
+    assert.deepEqual(report, { attempted: 1, converted: 1, unreadable: 0, errors: 0 });
 
     const markdown = await readFile(paths.markdownFile("k1"), "utf8");
     assert.match(markdown, /Some long paragraph of meaningful content/);
@@ -49,7 +49,7 @@ test("runConvertStage skips entries that are already processed", async () => {
 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
-    assert.deepEqual(report, { attempted: 0, converted: 0, failed: 0 });
+    assert.deepEqual(report, { attempted: 0, converted: 0, unreadable: 0, errors: 0 });
   });
 });
 
@@ -61,7 +61,7 @@ test("runConvertStage ignores failed entries", async () => {
 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
-    assert.deepEqual(report, { attempted: 0, converted: 0, failed: 0 });
+    assert.deepEqual(report, { attempted: 0, converted: 0, unreadable: 0, errors: 0 });
   });
 });
 
@@ -74,9 +74,24 @@ test("runConvertStage marks an unreadable page as attempted but not converted", 
 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
-    assert.deepEqual(report, { attempted: 1, converted: 0, failed: 1 });
+    assert.deepEqual(report, { attempted: 1, converted: 0, unreadable: 1, errors: 0 });
     assert.equal(db.entries.k1.processed, false);
+    assert.equal(db.entries.k1.unreadable, true);
     await assert.rejects(() => readFile(paths.markdownFile("k1"), "utf8"), /ENOENT/);
+  });
+});
+
+test("runConvertStage does not try an unreadable page again on the next run", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    putEntry(db, "k1", makeEntry({ url: "https://example.com/a", status: "saved" }));
+    await writeFile(paths.savedFile("k1"), "<html><body></body></html>");
+
+    await runConvertStage({ db, paths, config: config(), log: silent });
+    const second = await runConvertStage({ db, paths, config: config(), log: silent });
+
+    assert.deepEqual(second, { attempted: 0, converted: 0, unreadable: 0, errors: 0 });
   });
 });
 
@@ -94,8 +109,9 @@ test("runConvertStage logs the error when the saved html is missing", async () =
       log: (message) => logged.push(message),
     });
 
-    assert.deepEqual(report, { attempted: 1, converted: 0, failed: 1 });
+    assert.deepEqual(report, { attempted: 1, converted: 0, unreadable: 0, errors: 1 });
     assert.equal(db.entries.k1.processed, false);
+    assert.equal(db.entries.k1.unreadable, false, "an i/o error says nothing about the page");
     assert.ok(
       logged.some(m => m.includes("k1")),
       `the failure must be reported, got ${JSON.stringify(logged)}`,
@@ -121,11 +137,26 @@ test("runConvertStage reports a queued key with no database entry instead of thr
     });
 
     // The conversion itself succeeds; there is simply no entry to record it on.
-    assert.deepEqual(report, { attempted: 1, converted: 1, failed: 0 });
+    assert.deepEqual(report, { attempted: 1, converted: 1, unreadable: 0, errors: 0 });
     assert.ok(
       logged.some(m => m.includes("ghost") && /no database entry/i.test(m)),
       `a vanished entry must be reported, got ${JSON.stringify(logged)}`,
     );
+  });
+});
+
+test("runConvertStage tries a page that hit an error again on the next run", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = emptyDatabase();
+    putEntry(db, "k1", makeEntry({ url: "https://example.com/a", status: "saved" }));
+
+    const first = await runConvertStage({ db, paths, config: config(), log: silent });
+    await writeFile(paths.savedFile("k1"), readableHtml());
+    const second = await runConvertStage({ db, paths, config: config(), log: silent });
+
+    assert.equal(first.errors, 1);
+    assert.deepEqual(second, { attempted: 1, converted: 1, unreadable: 0, errors: 0 });
   });
 });
 
@@ -142,7 +173,7 @@ test("runConvertStage isolates one failure from the rest of the batch", async ()
 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
-    assert.deepEqual(report, { attempted: 3, converted: 2, failed: 1 });
+    assert.deepEqual(report, { attempted: 3, converted: 2, unreadable: 0, errors: 1 });
     assert.equal(db.entries.a.processed, true);
     assert.equal(db.entries.b.processed, false);
     assert.equal(db.entries.c.processed, true);
@@ -202,6 +233,6 @@ test("runConvertStage handles an empty queue", async () => {
       log: silent,
     });
 
-    assert.deepEqual(report, { attempted: 0, converted: 0, failed: 0 });
+    assert.deepEqual(report, { attempted: 0, converted: 0, unreadable: 0, errors: 0 });
   });
 });

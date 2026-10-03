@@ -15,11 +15,13 @@ import { pool } from "./pool.mjs";
  * @param {(message: string) => void} [args.log]
  * @param {Array<[string, string]>} [args.queue] `[key, baseUrl]` pairs to convert;
  *   defaults to every unprocessed saved entry
- * @returns {Promise<{attempted: number, converted: number, failed: number}>}
+ * @returns {Promise<{attempted: number, converted: number, unreadable: number, errors: number}>}
+ *   `unreadable` pages held no article and are not tried again; `errors` failed
+ *   for another reason, such as a missing file, and are left for the next run
  */
 export async function runConvertStage({ db, paths, config, log = console.log, queue }) {
   const items = queue ?? entriesToConvert(db);
-  const report = { attempted: 0, converted: 0, failed: 0 };
+  const report = { attempted: 0, converted: 0, unreadable: 0, errors: 0 };
 
   await pool(items, {
     concurrency: config.concurrency,
@@ -39,21 +41,21 @@ export async function runConvertStage({ db, paths, config, log = console.log, qu
     onResult: async (result, [key]) => {
       report.attempted++;
 
-      const processed = result.ok ? result.value : false;
-
       // Report rather than swallow: the previous implementation discarded
-      // result.error entirely, so a run could silently convert nothing.
+      // result.error entirely, so a run could silently convert nothing. The
+      // entry is left as it was, so the next run tries it again.
       if (!result.ok) {
+        report.errors++;
         log(`failed to convert ${key}: ${result.error?.message ?? result.error}`);
-      }
+      } else {
+        if (result.value) report.converted++;
+        else report.unreadable++;
 
-      if (processed) report.converted++;
-      else report.failed++;
-
-      // markProcessed answers instead of throwing, so a key with no entry is
-      // reported rather than crashing the serialized collector.
-      if (!markProcessed(db, key, processed)) {
-        log(`no database entry for ${key}; skipping its status update`);
+        // markProcessed answers instead of throwing, so a key with no entry is
+        // reported rather than crashing the serialized collector.
+        if (!markProcessed(db, key, result.value)) {
+          log(`no database entry for ${key}; skipping its status update`);
+        }
       }
 
       if (report.attempted % config.checkpointEvery === 0) {

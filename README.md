@@ -39,7 +39,7 @@ Output:
 ```
 2 new urls to fetch (0 already known, 0 duplicates, 0 unusable, concurrency 8)
 crawl finished: 2 saved, 0 failed, 0 skipped by robots.txt
-conversion finished: 2 converted, 0 unreadable
+conversion finished: 2 converted, 0 unreadable, 0 errors
 workspace totals: 2 urls, 2 saved, 0 failed, 0 skipped, 2 converted
 ```
 
@@ -181,7 +181,8 @@ than the file's.
       "lastModified": "Thu, 23 Jul 2026 11:48:07 GMT",
       "fetchedAt": "2026-08-06T19:34:16.659Z",
       "error": null,
-      "processed": true
+      "processed": true,
+      "unreadable": false
     }
   }
 }
@@ -224,6 +225,11 @@ A URL already in the database — saved, failed or skipped — is not fetched ag
 The one exception is a URL that failed with `RobotsUnavailable`: nothing was
 requested from that host, so the next run tries it again. To retry anything
 else, remove its entry from `links-db.json`.
+
+Conversion is not repeated either. A page Readability finds no article in is
+marked `"unreadable": true` and is not converted again, since the result would
+not change. A conversion that failed for another reason, such as a missing
+`saved/` file, is counted under `errors` and is tried again on the next run.
 
 ## Older workspaces are not upgraded
 

@@ -28,12 +28,13 @@ test("makeEntry fills every field with an explicit default", () => {
 
   assert.deepEqual(Object.keys(entry).sort(), [
     "contentType", "error", "etag", "fetchedAt", "httpStatus",
-    "lastModified", "processed", "redirectUrl", "sourceUrl", "status", "url",
+    "lastModified", "processed", "redirectUrl", "sourceUrl", "status", "unreadable", "url",
   ]);
   assert.equal(entry.url, "https://x.com/a");
   assert.equal(entry.sourceUrl, "https://x.com/a");
   assert.equal(entry.status, "saved");
   assert.equal(entry.processed, false);
+  assert.equal(entry.unreadable, false);
   assert.equal(entry.error, null);
   assert.equal(entry.redirectUrl, null);
   assert.equal(entry.httpStatus, null);
@@ -164,6 +165,24 @@ test("entriesToConvert returns unprocessed saved entries only", () => {
   putEntry(db, "c", makeEntry({ url: "https://x.com/3", status: "failed" }));
 
   assert.deepEqual(entriesToConvert(db), [["a", "https://x.com/1"]]);
+});
+
+test("entriesToConvert leaves out pages already found unreadable", () => {
+  const db = emptyDatabase();
+  putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved", unreadable: true }));
+  putEntry(db, "b", makeEntry({ url: "https://x.com/2", status: "saved" }));
+
+  assert.deepEqual(entriesToConvert(db), [["b", "https://x.com/2"]]);
+});
+
+test("markProcessed marks a page with no article as unreadable", () => {
+  const db = emptyDatabase();
+  putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved" }));
+
+  markProcessed(db, "a", false);
+
+  assert.equal(db.entries.a.processed, false);
+  assert.equal(db.entries.a.unreadable, true);
 });
 
 test("entriesToConvert prefers the redirect target as the document base url", () => {

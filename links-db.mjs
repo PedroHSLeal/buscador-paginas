@@ -29,6 +29,10 @@ export function emptyDatabase() {
  * @param {string} fields.url normalized URL, the identity of this entry
  * @param {"saved"|"failed"|"skipped"} fields.status `skipped` means robots.txt
  *   did not permit the fetch, which is not the same as a failure
+ * @param {boolean} [fields.unreadable] the saved page was converted and no
+ *   article could be extracted from it. Extraction is deterministic, so it is
+ *   not attempted again. Absent in databases written before it existed, which
+ *   reads as false
  */
 export function makeEntry({
   url,
@@ -42,6 +46,7 @@ export function makeEntry({
   fetchedAt = null,
   error = null,
   processed = false,
+  unreadable = false,
 }) {
   return {
     url,
@@ -55,6 +60,7 @@ export function makeEntry({
     fetchedAt,
     error,
     processed,
+    unreadable,
   };
 }
 
@@ -191,11 +197,16 @@ export function putEntry(db, key, entry) {
  */
 export function entriesToConvert(db) {
   return Object.entries(db.entries)
-    .filter(([, entry]) => entry.status === "saved" && !entry.processed)
+    .filter(([, entry]) => entry.status === "saved" && !entry.processed && !entry.unreadable)
     .map(([key, entry]) => [key, entry.redirectUrl ?? entry.url]);
 }
 
 /**
+ * Records the result of extracting a page. `processed: false` means the page
+ * was read and held no article, so it is marked unreadable and left out of
+ * later runs. A conversion that failed for some other reason, such as an I/O
+ * error, should not be recorded at all, so the next run tries again.
+ *
  * @returns {boolean} false if no such entry exists, so the caller can report the
  *   inconsistency rather than throwing inside a result collector
  */
@@ -204,6 +215,7 @@ export function markProcessed(db, key, processed) {
   if (!entry) return false;
 
   entry.processed = processed;
+  entry.unreadable = !processed;
   return true;
 }
 
