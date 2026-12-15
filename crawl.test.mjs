@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fetchPage } from "./crawl.mjs";
+import { decodeHtml, fetchPage } from "./crawl.mjs";
 import { withServer } from "./fixtures.mjs";
 
 const OPTIONS = { timeout: 2000, maxBytes: 4096, userAgent: "test-agent/1.0" };
@@ -231,4 +231,65 @@ test("fetchPage decodes multi-byte characters split across chunks", async () => 
 
     assert.equal(result.html, "<p>café — ação</p>");
   });
+});
+
+test("fetchPage decodes a latin-1 page using the content-type charset", async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=ISO-8859-1" });
+    res.end(Buffer.from("<p>Ação, coração e pão</p>", "latin1"));
+  }, async (baseUrl) => {
+    const result = await fetchPage(baseUrl, { userAgent: "test" });
+
+    assert.equal(result.html, "<p>Ação, coração e pão</p>");
+  });
+});
+
+test("fetchPage keeps multi-byte utf-8 characters split across chunks", async () => {
+  const text = "<p>ç</p>".repeat(5000);
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    const bytes = Buffer.from(text);
+    // Split inside a two-byte character.
+    res.write(bytes.subarray(0, 4));
+    res.end(bytes.subarray(4));
+  }, async (baseUrl) => {
+    const result = await fetchPage(baseUrl, { userAgent: "test" });
+
+    assert.equal(result.html, text);
+  });
+});
+
+test("decodeHtml prefers the byte order mark over every declaration", () => {
+  const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("<p>é</p>")]);
+
+  assert.equal(decodeHtml(bytes, "text/html; charset=windows-1252"), "<p>é</p>");
+});
+
+test("decodeHtml reads a meta charset when the header has none", () => {
+  const bytes = Buffer.from(`<html><head><meta charset="windows-1252"></head><body>Opção</body></html>`, "latin1");
+
+  assert.match(decodeHtml(bytes, "text/html"), /Opção/);
+});
+
+test("decodeHtml reads the http-equiv form of the meta declaration", () => {
+  const bytes = Buffer.from(`<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><p>pão</p>`, "latin1");
+
+  assert.match(decodeHtml(bytes, null), /pão/);
+});
+
+test("decodeHtml ignores an unknown label and falls through to the next source", () => {
+  const bytes = Buffer.from(`<meta charset="windows-1252"><p>Opção</p>`, "latin1");
+
+  assert.match(decodeHtml(bytes, "text/html; charset=nonsense"), /Opção/);
+});
+
+test("decodeHtml treats an in-document utf-16 label as utf-8", () => {
+  const bytes = Buffer.from(`<meta charset="utf-16"><p>ação</p>`);
+
+  assert.match(decodeHtml(bytes, null), /ação/);
+});
+
+test("decodeHtml reads undeclared invalid utf-8 as windows-1252", () => {
+  assert.equal(decodeHtml(Buffer.from("<p>coração</p>", "latin1"), "text/html"), "<p>coração</p>");
+  assert.equal(decodeHtml(Buffer.from("<p>coração</p>"), "text/html"), "<p>coração</p>");
 });

@@ -130,14 +130,23 @@ and re-running never duplicates a page:
 ```
 pages/
   links-db.json                  index of every URL, its status and metadata
-  saved/<key>.html               the fetched HTML, exactly as received
+  saved/<key>.html               the fetched HTML, decoded and stored as UTF-8
   headers/<key>.json             response headers, credential headers removed
   markdowned/<key>.md            the readable article as Markdown
   extracted/<key>.json           the readable article as structured JSON
 ```
 
 `extracted/<key>.json` is Readability's output: `title`, `byline`, `dir`, `lang`,
-`content`, `textContent`, `length`, `excerpt`, `siteName`, `publishedTime`.
+`content`, `textContent`, `length`, `excerpt`, `siteName`, `publishedTime`, plus
+`extraction`: `readability`, or `fallback` when Readability found only a
+fragment and the page's main content region held clearly more.
+
+The HTML is decoded the way a browser would pick the encoding (byte order mark,
+then the `Content-Type` charset, then a `<meta>` declaration, then UTF-8, with
+windows-1252 for undeclared bytes that are not valid UTF-8), so accented text
+on Latin-1 sites survives. Pages saved by an older build that decoded
+everything as UTF-8 lost those characters for good: delete their entries from
+`links-db.json` to fetch them again.
 
 ### The database
 
@@ -224,7 +233,10 @@ Two stages, both resumable:
 1. **Crawl** — for each URL: check `robots.txt`, fetch politely with retries,
    write `saved/<key>.html` and `headers/<key>.json`, record the outcome.
 2. **Convert** — for each saved page not yet converted: extract the readable
-   article and write `markdowned/<key>.md` and `extracted/<key>.json`.
+   article and write `markdowned/<key>.md` and `extracted/<key>.json`. The
+   Markdown opens with the title and byline, keeps lazy-loaded images, and
+   renders tables as GFM pipe tables (as HTML when cells are merged). Pages
+   with almost no text are counted as unreadable rather than saved as stubs.
 
 The two stages use different schedulers on purpose. Crawling is network-bound and
 affects other people's servers, so it uses a host-aware scheduler that serializes

@@ -66,31 +66,33 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
     });
   }
 
-  let html;
+  let bytes;
   try {
-    html = await readCapped(response, maxBytes);
+    bytes = await readCapped(response, maxBytes);
   } catch (error) {
     return outcome({ ...base, error: describe(error) });
   }
 
-  if (html === TOO_LARGE) {
+  if (bytes === TOO_LARGE) {
     return outcome({
       ...base,
       error: { name: "ResponseTooLarge", message: `body exceeds ${maxBytes} bytes` },
     });
   }
 
-  return outcome({ ...base, ok: true, html });
+  return outcome({ ...base, ok: true, html: decodeHtml(bytes, contentType) });
 }
 
 const TOO_LARGE = Symbol("too-large");
 
 /**
- * Reads the body while enforcing the size limit, so an unexpectedly large
- * response can never be buffered into a string.
+ * Reads the body as bytes while enforcing the size limit, so an unexpectedly
+ * large response can never be buffered.
  *
  * `content-length` is checked first as a cheap rejection, but it is absent on
  * chunked responses, so the streaming limit is what actually guarantees the cap.
+ * Decoding waits until the whole body is in, because the charset may only be
+ * declared in a <meta> tag inside it.
  */
 async function readCapped(response, maxBytes) {
   const declared = Number(response.headers.get("content-length"));
@@ -99,11 +101,10 @@ async function readCapped(response, maxBytes) {
     return TOO_LARGE;
   }
 
-  if (!response.body) return "";
+  if (!response.body) return new Uint8Array(0);
 
-  const decoder = new TextDecoder();
+  const chunks = [];
   let total = 0;
-  let text = "";
 
   for await (const chunk of response.body) {
     total += chunk.byteLength;
@@ -111,11 +112,79 @@ async function readCapped(response, maxBytes) {
       // Breaking out of the async iteration cancels the stream.
       return TOO_LARGE;
     }
-    // `stream: true` keeps multi-byte characters split across chunks intact.
-    text += decoder.decode(chunk, { stream: true });
+    chunks.push(chunk);
   }
 
-  return text + decoder.decode();
+  return Buffer.concat(chunks, total);
+}
+
+/** How far into the body a <meta> charset declaration is looked for, as browsers do. */
+const META_PRESCAN_BYTES = 1024;
+
+/**
+ * Decodes an HTML body the way a browser picks its encoding: byte order mark,
+ * then the Content-Type charset, then a <meta> declaration near the top, then
+ * UTF-8. Decoding everything as UTF-8 turned every accented letter on Latin-1
+ * and windows-1252 pages into U+FFFD, a loss nothing later could undo.
+ *
+ * With nothing declared, bytes that are not valid UTF-8 are read as
+ * windows-1252, the encoding undeclared legacy pages almost always use.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string|null} contentType
+ * @returns {string}
+ */
+export function decodeHtml(bytes, contentType) {
+  const declared = bomEncoding(bytes)
+    ?? usableEncoding(charsetParam(contentType))
+    ?? usableEncoding(metaCharset(bytes));
+
+  if (declared) return new TextDecoder(declared).decode(bytes);
+
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
+function bomEncoding(bytes) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return "utf-8";
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return "utf-16be";
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return "utf-16le";
+  return null;
+}
+
+function charsetParam(contentType) {
+  return contentType?.match(/;\s*charset\s*=\s*["']?([^"';\s]+)/i)?.[1] ?? null;
+}
+
+/**
+ * Finds `<meta charset=...>` or the `http-equiv` Content-Type form in the first
+ * kilobyte. Those bytes are read as Latin-1, which maps every byte to one
+ * character, so the ASCII markup is found whatever the real encoding is.
+ */
+function metaCharset(bytes) {
+  const head = Buffer.from(bytes.subarray(0, META_PRESCAN_BYTES)).toString("latin1");
+
+  return head.match(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i)?.[1] ?? null;
+}
+
+/**
+ * Normalizes a label through TextDecoder, which knows every WHATWG alias
+ * (latin1 and iso-8859-1 both mean windows-1252, as in browsers). A UTF-16
+ * label inside the document itself is impossible, since the ASCII markup was
+ * readable, so it means UTF-8, as the HTML standard says.
+ */
+function usableEncoding(label) {
+  if (!label) return null;
+
+  try {
+    const encoding = new TextDecoder(label).encoding;
+    return encoding.startsWith("utf-16") ? "utf-8" : encoding;
+  } catch {
+    return null;
+  }
 }
 
 /** A missing content-type is accepted: rejecting it would drop pages that work. */
