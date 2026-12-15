@@ -43,6 +43,38 @@ turndown.addRule("compactListItem", {
 });
 
 /**
+ * A caption used to come out as a plain paragraph, indistinguishable from the
+ * article text, and the image above it usually had no alt text. The caption is
+ * now set in italics, and doubles as the alt text when the image has none.
+ */
+turndown.addRule("figcaption", {
+  filter: "figcaption",
+  replacement(content) {
+    const text = content.replace(/\s+/g, " ").trim();
+    return text ? `\n\n_${text}_\n\n` : "";
+  },
+});
+
+turndown.addRule("captionedImage", {
+  filter: (node) => node.nodeName === "IMG" && !node.getAttribute("alt") && Boolean(figureCaption(node)),
+  replacement(content, node) {
+    const src = node.getAttribute("src");
+    if (!src) return "";
+    const alt = figureCaption(node).replace(/[\[\]\\]/g, "\\$&");
+    return `![${alt}](${src})`;
+  },
+});
+
+function figureCaption(img) {
+  let figure = img.parentNode;
+  while (figure && figure.nodeName !== "FIGURE") figure = figure.parentNode;
+  if (!figure) return null;
+
+  const caption = Array.from(figure.childNodes).find((child) => child.nodeName === "FIGCAPTION");
+  return caption?.textContent.replace(/\s+/g, " ").trim() || null;
+}
+
+/**
  * Turndown has no table support: each cell became a loose paragraph, so a
  * timetable or a spec sheet turned into an unreadable column of fragments.
  *
@@ -147,6 +179,16 @@ const TRUSTED_LENGTH = 500;
 /** The fallback must beat a weak Readability result by this factor to replace it. */
 const FALLBACK_ADVANTAGE = 1.5;
 
+/**
+ * When a page's JSON-LD articleBody is this much longer than what was extracted
+ * from the markup, the markup was incomplete (text assembled by scripts, split
+ * across teaser blocks) and the structured body is used instead.
+ */
+const JSON_LD_ADVANTAGE = 1.4;
+
+/** schema.org types whose articleBody is the page's main text. */
+const ARTICLE_TYPES = /^(?:Article|NewsArticle|BlogPosting|Report|ScholarlyArticle|TechArticle|AnalysisNewsArticle|ReportageNewsArticle|OpinionNewsArticle|LiveBlogPosting|SocialMediaPosting)$/;
+
 /** Less text than this is a loading screen or an error stub, not a page. */
 const MIN_TEXT = 80;
 
@@ -179,8 +221,9 @@ function quietConsole() {
  * Extracts the readable article from a page and renders it as Markdown.
  *
  * Uses Readability, and when its result is short, compares it with a generic
- * extraction from the page's main content region and keeps whichever captured
- * clearly more. `article.extraction` records which one produced the result.
+ * extraction from the page's main content region. A schema.org articleBody in
+ * the page's JSON-LD replaces either when it is clearly longer.
+ * `article.extraction` records which one produced the result.
  *
  * @param {string} html
  * @param {string} url base URL, used to resolve relative links in the article
@@ -209,14 +252,89 @@ function extract(document) {
   // Readability mutates the document it is given, so each pass gets a clone.
   const parsed = new Readability(document.cloneNode(true)).parse();
   const readable = parsed ? { ...parsed, extraction: "readability" } : null;
-  if (readable && readable.length >= TRUSTED_LENGTH) return readable;
 
-  const fallback = fallbackExtract(document.cloneNode(true));
-  const best = fallback && (!readable || fallback.length >= readable.length * FALLBACK_ADVANTAGE)
-    ? fallback
-    : readable;
+  let best = readable;
+  if (!readable || readable.length < TRUSTED_LENGTH) {
+    const fallback = fallbackExtract(document.cloneNode(true));
+    if (fallback && (!readable || fallback.length >= readable.length * FALLBACK_ADVANTAGE)) {
+      best = fallback;
+    }
+  }
+
+  const structured = jsonLdArticle(document, best);
+  if (structured && (!best || structured.length >= best.length * JSON_LD_ADVANTAGE)) {
+    best = structured;
+  }
 
   return best && best.length >= MIN_TEXT ? best : null;
+}
+
+/**
+ * Builds an article from the longest schema.org articleBody on the page,
+ * keeping the metadata the markup extraction already found.
+ */
+function jsonLdArticle(document, base) {
+  const body = jsonLdBodies(document).sort((a, b) => b.length - a.length)[0];
+  if (!body) return null;
+
+  const container = document.createElement("div");
+  if (/<\/?(?:p|br|div|h[1-6]|ul|ol|li|a|strong|em|b|i)\b/i.test(body)) {
+    // Some sites put markup in articleBody. jsdom runs no scripts here, and the
+    // furniture strip drops anything that is not text.
+    container.innerHTML = body;
+    for (const node of container.querySelectorAll(FURNITURE)) node.remove();
+  } else {
+    for (const paragraph of body.split(/\n\s*\n|\r?\n/)) {
+      if (!paragraph.trim()) continue;
+      const p = document.createElement("p");
+      p.textContent = paragraph.trim();
+      container.append(p);
+    }
+  }
+
+  const textContent = container.textContent.replace(/\s+/g, " ").trim();
+  if (!textContent) return null;
+
+  return {
+    title: base?.title ?? (document.title?.trim() || null),
+    byline: base?.byline ?? null,
+    dir: base?.dir ?? null,
+    lang: base?.lang ?? document.documentElement.getAttribute("lang"),
+    excerpt: base?.excerpt ?? null,
+    siteName: base?.siteName ?? null,
+    publishedTime: base?.publishedTime ?? null,
+    content: container.innerHTML,
+    textContent,
+    length: textContent.length,
+    extraction: "json-ld",
+  };
+}
+
+/** Every articleBody string in the page's JSON-LD, through arrays and @graph. */
+function jsonLdBodies(document) {
+  const bodies = [];
+
+  const visit = (node) => {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!node || typeof node !== "object") return;
+
+    const types = [node["@type"]].flat();
+    if (types.some((type) => typeof type === "string" && ARTICLE_TYPES.test(type))
+      && typeof node.articleBody === "string" && node.articleBody.trim()) {
+      bodies.push(node.articleBody);
+    }
+    if (node["@graph"]) visit(node["@graph"]);
+  };
+
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      visit(JSON.parse(script.textContent));
+    } catch {
+      // Malformed JSON-LD is common; it just contributes nothing.
+    }
+  }
+
+  return bodies;
 }
 
 /**

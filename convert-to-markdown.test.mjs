@@ -162,3 +162,55 @@ test("convertToMarkdown joins multi-paragraph cells onto one line", async () => 
 
   assert.match(markdown, /\| um<br>dois \| x \|/);
 });
+
+test("convertToMarkdown sets captions apart and uses them as alt text", async () => {
+  const html = page(`<figure><img src="/f.jpg"><figcaption>Vista da praia. Foto: Ana</figcaption></figure>`
+    + `<figure><img src="/g.jpg" alt="Mapa"><figcaption>Rota sugerida</figcaption></figure>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /!\[Vista da praia\. Foto: Ana\]\(https:\/\/example\.com\/f\.jpg\)\n\n_Vista da praia\. Foto: Ana_/);
+  assert.match(markdown, /!\[Mapa\]\(https:\/\/example\.com\/g\.jpg\)\n\n_Rota sugerida_/);
+});
+
+const ldPage = (ld, markupText) => `<html><head><title>Notícia</title>`
+  + `<script type="application/ld+json">${JSON.stringify(ld)}</script></head>`
+  + `<body><article><h1>Notícia</h1><p>${markupText}</p></article></body></html>`;
+
+const fullBody = Array.from({ length: 6 }, (_, i) => `Parágrafo ${i} com o texto completo da matéria, que o html só mostra em parte.`).join("\n\n");
+
+test("convertToMarkdown uses a json-ld articleBody when the markup holds only a teaser", async () => {
+  const html = ldPage(
+    { "@context": "https://schema.org", "@graph": [{ "@type": "WebPage" }, { "@type": ["NewsArticle"], articleBody: fullBody }] },
+    "Parágrafo 0 com o texto completo da matéria, que o html só mostra em parte.",
+  );
+
+  const result = await convertToMarkdown(html, "https://example.com/n");
+
+  assert.equal(result.article.extraction, "json-ld");
+  assert.match(result.markdown, /^# Notícia/);
+  assert.match(result.markdown, /Parágrafo 4 com o texto completo[^\n]*\n\nParágrafo 5/);
+});
+
+test("convertToMarkdown keeps the markup when json-ld adds nothing", async () => {
+  const text = "Texto longo e completo do artigo no próprio html. ".repeat(30);
+  const html = ldPage({ "@type": "Article", articleBody: "Resumo curto." }, text);
+
+  const result = await convertToMarkdown(html, "https://example.com/n");
+
+  assert.equal(result.article.extraction, "readability");
+});
+
+test("convertToMarkdown ignores malformed json-ld and markup inside articleBody scripts", async () => {
+  const body = `<p>${"Corpo com marcação vinda do json-ld e conteúdo suficiente. ".repeat(10)}</p><script>alert(1)</script>`;
+  const html = `<html><head><title>N</title><script type="application/ld+json">{oops</script>`
+    // Escaped as real pages do, so the inner </script> cannot close the tag.
+    + `<script type="application/ld+json">${JSON.stringify({ "@type": "BlogPosting", articleBody: body }).replace(/</g, "\\u003c")}</script>`
+    + `</head><body><article><p>Só um resumo.</p></article></body></html>`;
+
+  const result = await convertToMarkdown(html, "https://example.com/n");
+
+  assert.equal(result.article.extraction, "json-ld");
+  assert.match(result.markdown, /Corpo com marcação/);
+  assert.doesNotMatch(result.markdown, /alert/);
+});

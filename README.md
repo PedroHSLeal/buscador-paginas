@@ -138,8 +138,10 @@ pages/
 
 `extracted/<key>.json` is Readability's output: `title`, `byline`, `dir`, `lang`,
 `content`, `textContent`, `length`, `excerpt`, `siteName`, `publishedTime`, plus
-`extraction`: `readability`, or `fallback` when Readability found only a
-fragment and the page's main content region held clearly more.
+`extraction`: `readability`; `fallback` when Readability found only a
+fragment and the page's main content region held clearly more; or `json-ld`
+when the page's schema.org `articleBody` was clearly longer than anything in
+its markup.
 
 The HTML is decoded the way a browser would pick the encoding (byte order mark,
 then the `Content-Type` charset, then a `<meta>` declaration, then UTF-8, with
@@ -234,7 +236,8 @@ Two stages, both resumable:
    write `saved/<key>.html` and `headers/<key>.json`, record the outcome.
 2. **Convert** — for each saved page not yet converted: extract the readable
    article and write `markdowned/<key>.md` and `extracted/<key>.json`. The
-   Markdown opens with the title and byline, keeps lazy-loaded images, and
+   Markdown opens with the title and byline, keeps lazy-loaded images with
+   their captions, and
    renders tables as GFM pipe tables (as HTML when cells are merged). Pages
    with almost no text are counted as unreadable rather than saved as stubs.
 
