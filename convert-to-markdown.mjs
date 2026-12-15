@@ -50,7 +50,9 @@ turndown.addRule("compactListItem", {
 turndown.addRule("figcaption", {
   filter: "figcaption",
   replacement(content) {
-    const text = content.replace(/\s+/g, " ").trim();
+    // A caption already in <em> would otherwise come out as __text__, which is
+    // Markdown for bold.
+    const text = content.replace(/\s+/g, " ").trim().replace(/^_(.*)_$/, "$1").trim();
     return text ? `\n\n_${text}_\n\n` : "";
   },
 });
@@ -189,7 +191,9 @@ const JSON_LD_ADVANTAGE = 1.4;
 /** schema.org types whose articleBody is the page's main text. */
 const ARTICLE_TYPES = /^(?:Article|NewsArticle|BlogPosting|Report|ScholarlyArticle|TechArticle|AnalysisNewsArticle|ReportageNewsArticle|OpinionNewsArticle|LiveBlogPosting|SocialMediaPosting)$/;
 
-/** Less text than this is a loading screen or an error stub, not a page. */
+const HIDDEN_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i;
+
+/** Less text than this, and no image, is a loading screen or an error stub. */
 const MIN_TEXT = 80;
 
 /** Attributes lazy-loading scripts use to hold the real image source. */
@@ -267,7 +271,9 @@ function extract(document) {
     best = structured;
   }
 
-  return best && best.length >= MIN_TEXT ? best : null;
+  if (!best) return null;
+  // A gallery or a comic has little text, and its images are the content.
+  return best.length >= MIN_TEXT || /<img\b/i.test(best.content ?? "") ? best : null;
 }
 
 /**
@@ -438,6 +444,11 @@ function fallbackExtract(document) {
   if (!root) return null;
 
   for (const node of root.querySelectorAll(FURNITURE)) node.remove();
+  // Readability drops these itself; the fallback must too, or it reads text the
+  // page never shows.
+  for (const node of root.querySelectorAll("[style]")) {
+    if (HIDDEN_STYLE.test(node.getAttribute("style"))) node.remove();
+  }
 
   const textContent = root.textContent.replace(/\s+/g, " ").trim();
   if (textContent.length < MIN_TEXT) return null;
@@ -494,7 +505,8 @@ function renderMarkdown(article) {
 
   const header = [];
   if (title && !opensWithTitle(body, title)) header.push(`# ${title}`);
-  if (article.byline?.trim()) header.push(`_${article.byline.trim()}_`);
+  const byline = article.byline?.replace(/\s+/g, " ").trim();
+  if (byline) header.push(`_${byline}_`);
 
   return [...header, body].filter(Boolean).join("\n\n") + "\n";
 }

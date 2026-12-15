@@ -251,3 +251,43 @@ test("convertToMarkdown keeps article sentences that only open like boilerplate"
     assert.match(markdown, new RegExp(phrase));
   }
 });
+
+test("convertToMarkdown does not turn an emphasized caption into bold", async () => {
+  const html = page(`<figure><img src="/f.jpg" alt="f"><figcaption><em>Foto cedida pela empresa.</em></figcaption></figure>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^_Foto cedida pela empresa\._$/m);
+  assert.doesNotMatch(markdown, /__Foto/);
+});
+
+test("convertToMarkdown keeps a multi-line byline on one line", async () => {
+  const html = page("").replace("<head>", `<head><meta name="author" content="By\n   Scott Cunningham">`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^_By Scott Cunningham_$/m);
+});
+
+test("convertToMarkdown keeps an image-only page", async () => {
+  const html = `<html><head><title>Galeria</title></head><body><article>`
+    + `<h2>Foto 1</h2><p><img src="/1.jpg" alt="um"></p><h2>Foto 2</h2><p><img src="/2.jpg" alt="dois"></p>`
+    + `</article></body></html>`;
+
+  const result = await convertToMarkdown(html, "https://example.com/g");
+
+  assert.equal(result.processed, true);
+  assert.match(result.markdown, /!\[um\]\(https:\/\/example\.com\/1\.jpg\)/);
+});
+
+test("convertToMarkdown fallback leaves out text hidden by inline styles", async () => {
+  const items = Array.from({ length: 6 }, (_, i) => `<div><span>Item visível ${i}</span> <span>com uma descrição curta</span></div>`).join("");
+  const hidden = `<div style="display: none">${"Texto escondido que o leitor nunca vê. ".repeat(20)}</div>`
+    + `<div style="color:red;visibility:hidden">${"Outro texto invisível. ".repeat(20)}</div>`;
+  const html = `<html><head><title>Lista</title></head><body><main>${items}${hidden}</main></body></html>`;
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/l");
+
+  assert.match(markdown, /Item visível 5/);
+  assert.doesNotMatch(markdown, /escondido|invisível/);
+});
