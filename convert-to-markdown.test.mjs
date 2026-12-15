@@ -214,3 +214,40 @@ test("convertToMarkdown ignores malformed json-ld and markup inside articleBody 
   assert.match(result.markdown, /Corpo com marcação/);
   assert.doesNotMatch(result.markdown, /alert/);
 });
+
+test("convertToMarkdown drops inline read-also links and related lists", async () => {
+  const html = page(`<p><strong>LEIA TAMBÉM:</strong> <a href="/x">Outra notícia</a></p>`
+    + `<h3>Veja também</h3><ul><li><a href="/a">Matéria A</a></li><li><a href="/b">Matéria B</a></li></ul>`
+    + `<p>Conclusão do texto que precisa continuar no markdown.</p>`
+    + `<p>» Read more: <a href="/y">Another story</a></p><p>Publicidade</p>`);
+
+  const result = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.doesNotMatch(result.markdown, /LEIA TAMBÉM|Outra notícia|Veja também|Matéria [AB]|Read more|Publicidade/);
+  assert.match(result.markdown, /Conclusão do texto que precisa continuar/);
+  assert.doesNotMatch(result.article.textContent, /Matéria A/);
+});
+
+test("convertToMarkdown drops follow and subscribe prompts that name a channel", async () => {
+  const html = page(`<p>Siga o Jornal no <a href="/ig">Instagram</a> e no <a href="/x">X</a>.</p>`
+    + `<p>Assine a nossa newsletter e receba as notícias do dia.</p>`
+    + `<p>Receba as notícias no WhatsApp.</p>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.doesNotMatch(markdown, /Siga o Jornal|newsletter|WhatsApp/);
+});
+
+test("convertToMarkdown keeps article sentences that only open like boilerplate", async () => {
+  const html = page(`<p>Siga estas etapas para configurar o roteador.</p>`
+    + `<p>Assine o contrato só depois de ler todas as cláusulas.</p>`
+    + `<p>Saiba mais sobre o tema no relatório completo publicado pelo instituto.</p>`
+    + `<p>Veja também que <a href="/d">os dados</a> confirmam a tendência de alta registrada no ano passado.</p>`
+    + `<h3>Relacionados ao tema, os números de 2025</h3>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  for (const phrase of ["Siga estas etapas", "Assine o contrato", "Saiba mais sobre o tema", "Veja também que", "Relacionados ao tema"]) {
+    assert.match(markdown, new RegExp(phrase));
+  }
+});

@@ -238,7 +238,9 @@ Two stages, both resumable:
    article and write `markdowned/<key>.md` and `extracted/<key>.json`. The
    Markdown opens with the title and byline, keeps lazy-loaded images with
    their captions, and
-   renders tables as GFM pipe tables (as HTML when cells are merged). Pages
+   renders tables as GFM pipe tables (as HTML when cells are merged). Inline
+   "read also" links, related-story lists and follow/subscribe prompts are
+   removed; sentences that merely open with those words are kept. Pages
    with almost no text are counted as unreadable rather than saved as stubs.
 
 The two stages use different schedulers on purpose. Crawling is network-bound and

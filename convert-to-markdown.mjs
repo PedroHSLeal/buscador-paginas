@@ -235,8 +235,9 @@ export async function convertToMarkdown(html, url) {
     const document = dom.window.document;
     revealLazyImages(document);
 
-    const article = extract(document);
-    if (!article) return { article: undefined, markdown: undefined, processed: false };
+    const extracted = extract(document);
+    if (!extracted) return { article: undefined, markdown: undefined, processed: false };
+    const article = stripBoilerplate(document, extracted);
 
     return {
       article,
@@ -335,6 +336,96 @@ function jsonLdBodies(document) {
   }
 
   return bodies;
+}
+
+/**
+ * Labels news sites put in the middle of the article text, in Portuguese,
+ * English and Spanish. Readability removes such blocks only when they sit
+ * outside the article; inline ones went straight into the Markdown.
+ */
+const BOILERPLATE_LABEL = new RegExp(
+  "^(?:leia (?:também|mais)|veja (?:também|mais)|saiba mais|mais lidas|relacionad[ao]s|"
+  + "lee (?:también|más)|ver (?:también|más)|"
+  + "read (?:more|also|next)|related(?: articles| stories| posts)?|see also|recommended(?: for you)?|"
+  + "publicidade|publicidad|advertisement|continua (?:depois|após) (?:da|a) publicidade)"
+  + "(?=$|[\\s:.!»>›|-])",
+  "i",
+);
+
+/** Calls to follow or subscribe: only boilerplate when they name a channel. */
+const PROMO_START = /^(?:siga|sigam|follow|assine|inscreva-se|cadastre-se|subscribe|sign up|receba|compartilhe|share)\b/i;
+const PROMO_CHANNEL = /\b(?:instagram|facebook|twitter|tiktok|youtube|whatsapp|telegram|linkedin|threads|bluesky|google news|redes sociais|social media|newsletter|boletim|canal|channel|notificações|notifications|e-?mail)\b|\bno x\b|\bon x\b/i;
+
+/** Longer than this, a block is article text even if it opens like a label. */
+const BOILERPLATE_MAX_TEXT = 220;
+
+const BOILERPLATE_BLOCKS = "p, div, li, h2, h3, h4, h5, h6, aside, section";
+
+/**
+ * Removes "read also" links, related-story lists and follow/subscribe prompts
+ * from the extracted content. Deliberately conservative: a label is only
+ * removed when it stands alone or its block is mostly links, and a prompt only
+ * when it names a channel, so "Siga estas etapas" or "Assine o contrato" stay.
+ * A label standing alone also takes the link-only list or paragraphs after it.
+ */
+function stripBoilerplate(document, article) {
+  const container = document.createElement("div");
+  container.innerHTML = article.content ?? "";
+  let removed = false;
+
+  for (const block of [...container.querySelectorAll(BOILERPLATE_BLOCKS)]) {
+    // Removed already, as part of a list after a label. The container is detached,
+    // so isConnected is always false here.
+    if (!container.contains(block)) continue;
+
+    const text = normalizedText(block);
+    if (!text || text.length > BOILERPLATE_MAX_TEXT) continue;
+    // Only the innermost matching block, so a wrapper div is not mistaken for one.
+    if (block.querySelector(BOILERPLATE_BLOCKS)) continue;
+
+    const label = text.match(BOILERPLATE_LABEL);
+    const labelOnly = label && text.replace(/[\s:.!»>›|-]+$/, "").length <= label[0].length;
+    const isLabel = label && (labelOnly || linkDensity(block, text) >= 0.4);
+    const isPromo = PROMO_START.test(text) && PROMO_CHANNEL.test(text);
+
+    if (!isLabel && !isPromo) continue;
+
+    if (labelOnly) {
+      let next = nextElement(block);
+      while (next && linkDensity(next, normalizedText(next)) >= 0.6) {
+        const after = nextElement(next);
+        next.remove();
+        next = after;
+      }
+    }
+
+    block.remove();
+    removed = true;
+  }
+
+  if (!removed) return article;
+
+  const textContent = container.textContent.replace(/\s+/g, " ").trim();
+  return { ...article, content: container.innerHTML, textContent, length: textContent.length };
+}
+
+function normalizedText(node) {
+  return node.textContent.replace(/\s+/g, " ").trim().replace(/^[\s»>›•*-]+/, "");
+}
+
+function linkDensity(node, text) {
+  if (!text) return 0;
+  const linked = [...node.querySelectorAll("a")].reduce((sum, a) => sum + a.textContent.replace(/\s+/g, " ").trim().length, 0);
+  return linked / text.length;
+}
+
+function nextElement(node) {
+  let next = node.nextElementSibling;
+  while (!next && node.parentElement) {
+    node = node.parentElement;
+    next = node.nextElementSibling;
+  }
+  return next;
 }
 
 /**
