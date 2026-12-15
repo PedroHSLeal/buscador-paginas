@@ -291,3 +291,31 @@ test("convertToMarkdown fallback leaves out text hidden by inline styles", async
   assert.match(markdown, /Item visível 5/);
   assert.doesNotMatch(markdown, /escondido|invisível/);
 });
+
+test("convertToMarkdown escapes tag-like text so renderers do not swallow it", async () => {
+  const html = page(`<h2>Single &lt;img&gt;</h2><p>Use &lt;storage_root&gt; and write &amp;copy; literally.</p><p>a &lt; b</p>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^## Single \\<img>$/m);
+  assert.match(markdown, /Use \\<storage\\_root> and write \\&copy; literally\./);
+  assert.match(markdown, /^a < b$/m);
+});
+
+test("convertToMarkdown fences a bare pre block with its layout intact", async () => {
+  const pre = "   GET /storage/<module>/\n     * item name   size\n   ```inner```";
+  const html = page(`<pre>${pre.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.ok(markdown.includes("````\n" + pre + "\n````"), markdown);
+});
+
+test("convertToMarkdown drops links with no text but keeps image links", async () => {
+  const html = page(`<h2>Seção<a href="#secao"></a></h2><p><a href="/foto"><img src="/f.jpg" alt="f"></a></p>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^## Seção$/m);
+  assert.match(markdown, /\[!\[f\]\(https:\/\/example\.com\/f\.jpg\)\]\(https:\/\/example\.com\/foto\)/);
+});

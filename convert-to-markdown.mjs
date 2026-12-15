@@ -16,6 +16,43 @@ const turndown = new TurndownService({
 });
 
 /**
+ * Turndown escapes Markdown syntax in text but not HTML: a page that writes
+ * "<storage_root>" or "Single <img>" as visible text produced raw tags, which
+ * every Markdown renderer then swallowed, so the words vanished. A `<` that
+ * starts something tag-like, and an `&` that starts an entity, are escaped too.
+ */
+const escapeMarkdown = turndown.escape.bind(turndown);
+turndown.escape = (text) => escapeMarkdown(text)
+  .replace(/<(?=[A-Za-z/!?])/g, "\\<")
+  .replace(/&(?=#?\w+;)/g, "\\&");
+
+/**
+ * Turndown fences only <pre><code>. A bare <pre> (RFCs, man pages, ASCII
+ * tables) became ordinary paragraphs: its alignment was lost and its text
+ * filled with escapes. It is now fenced as is, with a fence longer than any
+ * backtick run inside it.
+ */
+turndown.addRule("barePre", {
+  filter: (node) => node.nodeName === "PRE" && !Array.from(node.childNodes).some((c) => c.nodeName === "CODE"),
+  replacement(content, node) {
+    const text = node.textContent.replace(/^\n/, "").replace(/\s+$/, "");
+    if (!text) return "";
+    const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = "`".repeat(longest + 1);
+    return `\n\n${fence}\n${text}\n${fence}\n\n`;
+  },
+});
+
+/**
+ * Heading permalinks and icon-only links have no text, and came out as
+ * "[](#section)" noise. A link with neither text nor an image is dropped.
+ */
+turndown.addRule("emptyLink", {
+  filter: (node) => node.nodeName === "A" && !node.textContent.trim() && !node.querySelector?.("img"),
+  replacement: () => "",
+});
+
+/**
  * Turndown pads list markers to four columns ("-   item"), which most renderers
  * accept but which reads badly as plain text. One space after the marker, with
  * continuation lines indented to match.
