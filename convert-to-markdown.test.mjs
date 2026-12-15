@@ -117,3 +117,48 @@ test("convertToMarkdown writes compact list markers", async () => {
   assert.match(markdown, /^- um\n- dois$/m);
   assert.match(markdown, /^1\. primeiro\n2\. segundo$/m);
 });
+
+const filler = "Texto do artigo com bastante conteúdo útil para o leitor. ".repeat(20);
+const page = (inner) => `<html><head><title>T</title></head><body><article><p>${filler}</p>${inner}<p>${filler}</p></article></body></html>`;
+
+test("convertToMarkdown renders a simple table as a gfm pipe table", async () => {
+  const html = page(`<table><caption>Horários</caption><thead><tr><th>Linha</th><th>Partida</th></tr></thead>`
+    + `<tbody><tr><td>A | B</td><td><b>8h</b></td></tr><tr><td>C</td><td>9h</td></tr></tbody></table>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /_Horários_\n\n\| Linha \| Partida \|\n\| --- \| --- \|\n\| A \\\| B \| \*\*8h\*\* \|\n\| C \| 9h \|/);
+});
+
+test("convertToMarkdown gives a headerless table an empty header row", async () => {
+  const html = page(`<table><tr><td>chave</td><td>valor</td></tr><tr><td>cor</td><td>azul</td></tr></table>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /\|  \|  \|\n\| --- \| --- \|\n\| chave \| valor \|\n\| cor \| azul \|/);
+});
+
+test("convertToMarkdown keeps tables with merged cells as html", async () => {
+  const html = page(`<table><tr><th colspan="2">Grupo</th></tr><tr><td>x</td><td>y</td></tr></table>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /<table>[\s\S]*colspan="2"[\s\S]*<\/table>/);
+});
+
+test("convertToMarkdown unwraps one-column layout tables", async () => {
+  const html = page(`<table><tr><td><p>Bloco um</p></td></tr><tr><td><p>Bloco dois</p></td></tr></table>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /Bloco um\n\nBloco dois/);
+  assert.doesNotMatch(markdown, /\| Bloco/);
+});
+
+test("convertToMarkdown joins multi-paragraph cells onto one line", async () => {
+  const html = page(`<table><tr><th>a</th><th>b</th></tr><tr><td><p>um</p><p>dois</p></td><td>x</td></tr></table>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /\| um<br>dois \| x \|/);
+});

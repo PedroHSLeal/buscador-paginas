@@ -43,6 +43,100 @@ turndown.addRule("compactListItem", {
 });
 
 /**
+ * Turndown has no table support: each cell became a loose paragraph, so a
+ * timetable or a spec sheet turned into an unreadable column of fragments.
+ *
+ * Simple tables become GFM pipe tables. Tables whose structure a pipe table
+ * cannot express (merged cells, nested tables) are kept as HTML, which Markdown
+ * allows and which loses nothing. A one-column table is almost always layout,
+ * so its cells are emitted as ordinary blocks.
+ */
+turndown.addRule("table", {
+  filter: "table",
+  replacement(content, node) {
+    const rows = tableRows(node);
+    if (rows.length === 0) return content;
+
+    const caption = childrenNamed(node, "CAPTION")[0]?.textContent.replace(/\s+/g, " ").trim();
+    const width = Math.max(...rows.map((row) => row.cells.length));
+
+    if (width <= 1) {
+      return `\n\n${rows.map((row) => cellMarkdown(row.cells[0], true)).filter(Boolean).join("\n\n")}\n\n`;
+    }
+
+    if (isComplex(node)) {
+      return `\n\n${caption ? `_${escapeCell(caption)}_\n\n` : ""}${node.outerHTML}\n\n`;
+    }
+
+    const [head, ...body] = rows[0].header || rows.length === 1
+      ? rows
+      : [{ cells: [], header: true }, ...rows];
+
+    const line = (cells) => {
+      const padded = Array.from({ length: width }, (_, i) => (cells[i] ? cellMarkdown(cells[i]) : ""));
+      return `| ${padded.join(" | ")} |`;
+    };
+
+    const table = [
+      line(head.cells),
+      `| ${Array(width).fill("---").join(" | ")} |`,
+      ...body.map((row) => line(row.cells)),
+    ].join("\n");
+
+    return `\n\n${caption ? `_${escapeCell(caption)}_\n\n` : ""}${table}\n\n`;
+  },
+});
+
+/**
+ * Direct rows of a table, through thead/tbody/tfoot but not into nested tables.
+ * Walked by hand: Turndown's Node DOM (domino) does not support `:scope`.
+ */
+function tableRows(table) {
+  const sections = childrenNamed(table, "THEAD", "TBODY", "TFOOT");
+  const rows = [table, ...sections].flatMap((parent) => childrenNamed(parent, "TR"));
+  // thead first and tfoot last, wherever they appear in the source.
+  rows.sort((a, b) => sectionRank(a) - sectionRank(b));
+
+  return rows
+    .map((tr) => {
+      const cells = childrenNamed(tr, "TD", "TH");
+      const header = tr.parentNode.nodeName === "THEAD"
+        || (cells.length > 0 && cells.every((c) => c.nodeName === "TH"));
+      return { cells, header };
+    })
+    .filter((row) => row.cells.length > 0);
+}
+
+/** Element children by tag name. domino's `children` is not iterable, `childNodes` is. */
+function childrenNamed(parent, ...names) {
+  return Array.from(parent.childNodes).filter((child) => names.includes(child.nodeName));
+}
+
+function sectionRank(tr) {
+  return { THEAD: 0, TFOOT: 2 }[tr.parentNode.nodeName] ?? 1;
+}
+
+function isComplex(table) {
+  if (table.querySelector("table")) return true;
+
+  return [...table.querySelectorAll("td, th")].some(
+    (cell) => Number(cell.getAttribute("colspan") ?? 1) > 1 || Number(cell.getAttribute("rowspan") ?? 1) > 1,
+  );
+}
+
+/** A cell must fit on one line: block breaks become <br>, pipes are escaped. */
+function cellMarkdown(cell, block = false) {
+  const markdown = turndown.turndown(cell.innerHTML).trim();
+  if (block) return markdown;
+
+  return escapeCell(markdown.replace(/\n+/g, "<br>"));
+}
+
+function escapeCell(text) {
+  return text.replace(/\|/g, "\\|");
+}
+
+/**
  * Readability never gives up while a page has any text: below its 500-character
  * threshold it still returns its best attempt, which on listings and div-built
  * pages is often one stray fragment. Results shorter than this are compared
