@@ -44,6 +44,26 @@ turndown.addRule("barePre", {
 });
 
 /**
+ * <strong> inside <strong> (or <b> in <b>) came out as ****text****, which
+ * renders with literal asterisks. The inner one adds nothing and is unwrapped;
+ * the same for emphasis inside emphasis.
+ */
+const STRONG = ["STRONG", "B"];
+const EMPHASIS = ["EM", "I"];
+turndown.addRule("nestedEmphasis", {
+  filter: (node) => insideSame(node, STRONG) || insideSame(node, EMPHASIS),
+  replacement: (content) => content,
+});
+
+function insideSame(node, names) {
+  if (!names.includes(node.nodeName)) return false;
+  for (let parent = node.parentNode; parent; parent = parent.parentNode) {
+    if (names.includes(parent.nodeName)) return true;
+  }
+  return false;
+}
+
+/**
  * Heading permalinks and icon-only links have no text, and came out as
  * "[](#section)" noise. A link with neither text nor an image is dropped.
  */
@@ -545,7 +565,9 @@ function renderMarkdown(article) {
   const byline = article.byline?.replace(/\s+/g, " ").trim();
   if (byline) header.push(`_${byline}_`);
 
-  return [...header, body].filter(Boolean).join("\n\n") + "\n";
+  // Zero-width spaces and stray byte order marks are invisible but split words
+  // for search. Zero-width joiners stay: emoji sequences need them.
+  return [...header, body].filter(Boolean).join("\n\n").replace(/[\u200b\ufeff]/g, "") + "\n";
 }
 
 function opensWithTitle(markdown, title) {

@@ -319,3 +319,12 @@ test("convertToMarkdown drops links with no text but keeps image links", async (
   assert.match(markdown, /^## Seção$/m);
   assert.match(markdown, /\[!\[f\]\(https:\/\/example\.com\/f\.jpg\)\]\(https:\/\/example\.com\/foto\)/);
 });
+
+test("convertToMarkdown unwraps bold inside bold and drops zero-width spaces", async () => {
+  const html = page(`<p><strong><b>精彩视频推荐</b></strong> e <em>muito <i>bom</i></em></p><p>pala​vra﻿ e 👩‍💻</p>`);
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^\*\*精彩视频推荐\*\* e _muito bom_$/m);
+  assert.match(markdown, /^palavra e 👩‍💻$/m);
+});
