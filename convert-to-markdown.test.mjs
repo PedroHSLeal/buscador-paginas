@@ -47,3 +47,73 @@ test("convertToMarkdown stays silent on malformed css instead of dumping stack t
 
   assert.deepEqual(captured, [], `expected no console output, got: ${captured.join("\n")}`);
 });
+
+test("convertToMarkdown recovers a short article the default threshold rejects", async () => {
+  const html = `<html><head><title>Nota curta</title></head><body>`
+    + `<nav><a href="/">Início</a><a href="/sobre">Sobre</a></nav>`
+    + `<article><h1>Nota curta</h1><p>${"Uma frase de conteúdo real da notícia. ".repeat(6)}</p></article>`
+    + `</body></html>`;
+
+  const result = await convertToMarkdown(html, "https://example.com/nota");
+
+  assert.equal(result.processed, true);
+  assert.match(result.markdown, /Uma frase de conteúdo real da notícia/);
+  assert.doesNotMatch(result.markdown, /Sobre/);
+});
+
+test("convertToMarkdown captures div-built pages without their header and footer", async () => {
+  const items = Array.from({ length: 8 }, (_, i) => `<div class="item"><span>Produto ${i}</span> <span>descrição do item número ${i}</span></div>`).join("");
+  const html = `<html><head><title>Catálogo</title><meta name="description" content="Lista"></head><body>`
+    + `<header>Logo e menu do site</header><main>${items}</main><footer>Rodapé com copyright</footer>`
+    + `</body></html>`;
+
+  const result = await convertToMarkdown(html, "https://example.com/catalogo");
+
+  assert.equal(result.processed, true);
+  assert.ok(["readability", "fallback"].includes(result.article.extraction));
+  assert.match(result.markdown, /^# Catálogo/);
+  assert.match(result.markdown, /Produto 7/);
+  assert.doesNotMatch(result.markdown, /Rodapé|Logo e menu/);
+});
+
+test("convertToMarkdown still reports a near-empty page as unreadable", async () => {
+  const result = await convertToMarkdown("<html><body><main><p>Carregando…</p></main></body></html>", "https://example.com/");
+
+  assert.equal(result.processed, false);
+});
+
+test("convertToMarkdown keeps lazy-loaded images", async () => {
+  const paragraph = "Texto longo e significativo do artigo. ".repeat(40);
+  const html = `<html><head><title>Fotos</title></head><body><article><h1>Fotos</h1>`
+    + `<p>${paragraph}</p><img src="data:image/gif;base64,R0lGOD" data-src="/img/foto.jpg" alt="foto">`
+    + `<p>${paragraph}</p></article></body></html>`;
+
+  const result = await convertToMarkdown(html, "https://example.com/a/");
+
+  assert.match(result.markdown, /!\[foto\]\(https:\/\/example\.com\/img\/foto\.jpg\)/);
+});
+
+test("convertToMarkdown opens with the title and byline as atx markdown", async () => {
+  const paragraph = "Some long paragraph of meaningful content. ".repeat(50);
+  const html = `<html><head><title>My Article</title><meta name="author" content="Ana Souza"></head><body>`
+    + `<article><h1>My Article</h1><p>${paragraph}</p><h2>Section</h2><p>${paragraph}</p>`
+    + `<pre><code>const x = 1;</code></pre></article></body></html>`;
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.equal(markdown.match(/^# My Article$/gm)?.length, 1);
+  assert.match(markdown, /_Ana Souza_/);
+  assert.match(markdown, /^## Section$/m);
+  assert.match(markdown, /```\nconst x = 1;\n```/);
+});
+
+test("convertToMarkdown writes compact list markers", async () => {
+  const paragraph = "Some long paragraph of meaningful content. ".repeat(20);
+  const html = `<html><head><title>L</title></head><body><article><p>${paragraph}</p>`
+    + `<ul><li>um</li><li>dois</li></ul><ol><li>primeiro</li><li>segundo</li></ol></article></body></html>`;
+
+  const { markdown } = await convertToMarkdown(html, "https://example.com/a");
+
+  assert.match(markdown, /^- um\n- dois$/m);
+  assert.match(markdown, /^1\. primeiro\n2\. segundo$/m);
+});

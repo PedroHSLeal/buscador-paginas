@@ -2,7 +2,71 @@ import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import { JSDOM, VirtualConsole } from "jsdom";
 
-const turndown = new TurndownService();
+/**
+ * Markdown output tuned for reading and for later processing: ATX headings and
+ * fenced code survive round trips through other tools far better than Turndown's
+ * setext/indented defaults.
+ */
+const turndown = new TurndownService({
+  headingStyle: "atx",
+  codeBlockStyle: "fenced",
+  bulletListMarker: "-",
+  emDelimiter: "_",
+  hr: "---",
+});
+
+/**
+ * Turndown pads list markers to four columns ("-   item"), which most renderers
+ * accept but which reads badly as plain text. One space after the marker, with
+ * continuation lines indented to match.
+ */
+turndown.addRule("compactListItem", {
+  filter: "li",
+  replacement(content, node, options) {
+    const parent = node.parentNode;
+    let marker = `${options.bulletListMarker} `;
+
+    if (parent.nodeName === "OL") {
+      const start = Number(parent.getAttribute("start")) || 1;
+      marker = `${start + Array.prototype.indexOf.call(parent.children, node)}. `;
+    }
+
+    const body = content
+      .replace(/^\n+/, "")
+      .replace(/\n+$/, "\n")
+      .replace(/\n/gm, `\n${" ".repeat(marker.length)}`)
+      .replace(/^ +$/gm, "");
+    const next = node.nextSibling && !/\n$/.test(body) ? "\n" : "";
+
+    return marker + body + next;
+  },
+});
+
+/**
+ * Readability never gives up while a page has any text: below its 500-character
+ * threshold it still returns its best attempt, which on listings and div-built
+ * pages is often one stray fragment. Results shorter than this are compared
+ * against the generic fallback instead of being trusted outright.
+ */
+const TRUSTED_LENGTH = 500;
+
+/** The fallback must beat a weak Readability result by this factor to replace it. */
+const FALLBACK_ADVANTAGE = 1.5;
+
+/** Less text than this is a loading screen or an error stub, not a page. */
+const MIN_TEXT = 80;
+
+/** Attributes lazy-loading scripts use to hold the real image source. */
+const LAZY_SRC_ATTRS = ["data-src", "data-lazy-src", "data-original", "data-url"];
+const LAZY_SRCSET_ATTRS = ["data-srcset", "data-lazy-srcset"];
+
+/** Elements that are page furniture rather than content, for the fallback pass. */
+const FURNITURE = [
+  "script", "style", "noscript", "template", "iframe", "form", "button", "svg",
+  "nav", "header", "footer", "aside",
+  "[role=navigation]", "[role=banner]", "[role=contentinfo]", "[role=complementary]",
+  "[aria-hidden=true]", "[hidden]",
+].join(",");
 
 /**
  * Real pages routinely carry CSS and scripts jsdom cannot handle. Left
@@ -20,22 +84,119 @@ function quietConsole() {
 /**
  * Extracts the readable article from a page and renders it as Markdown.
  *
+ * Uses Readability, and when its result is short, compares it with a generic
+ * extraction from the page's main content region and keeps whichever captured
+ * clearly more. `article.extraction` records which one produced the result.
+ *
  * @param {string} html
  * @param {string} url base URL, used to resolve relative links in the article
  * @returns {Promise<{article: object|undefined, markdown: string|undefined, processed: boolean}>}
  */
 export async function convertToMarkdown(html, url) {
   try {
-    const doc = new JSDOM(html, { url, virtualConsole: quietConsole() });
-    const reader = new Readability(doc.window.document);
-    const article = reader.parse();
+    const dom = new JSDOM(html, { url, virtualConsole: quietConsole() });
+    const document = dom.window.document;
+    revealLazyImages(document);
+
+    const article = extract(document);
+    if (!article) return { article: undefined, markdown: undefined, processed: false };
 
     return {
       article,
-      markdown: article ? turndown.turndown(article.content) : undefined,
-      processed: !!article,
+      markdown: renderMarkdown(article),
+      processed: true,
     };
   } catch {
     return { article: undefined, markdown: undefined, processed: false };
   }
+}
+
+function extract(document) {
+  // Readability mutates the document it is given, so each pass gets a clone.
+  const parsed = new Readability(document.cloneNode(true)).parse();
+  const readable = parsed ? { ...parsed, extraction: "readability" } : null;
+  if (readable && readable.length >= TRUSTED_LENGTH) return readable;
+
+  const fallback = fallbackExtract(document.cloneNode(true));
+  const best = fallback && (!readable || fallback.length >= readable.length * FALLBACK_ADVANTAGE)
+    ? fallback
+    : readable;
+
+  return best && best.length >= MIN_TEXT ? best : null;
+}
+
+/**
+ * Last resort for pages Readability cannot score, such as listings or pages
+ * built from divs with no paragraphs: take the main content region, strip the
+ * furniture, and keep it if enough text remains.
+ */
+function fallbackExtract(document) {
+  const root = document.querySelector("main, [role=main], article") ?? document.body;
+  if (!root) return null;
+
+  for (const node of root.querySelectorAll(FURNITURE)) node.remove();
+
+  const textContent = root.textContent.replace(/\s+/g, " ").trim();
+  if (textContent.length < MIN_TEXT) return null;
+
+  return {
+    title: document.title?.trim() || null,
+    byline: metaContent(document, "author"),
+    dir: document.documentElement.getAttribute("dir"),
+    lang: document.documentElement.getAttribute("lang"),
+    content: root.innerHTML,
+    textContent,
+    length: textContent.length,
+    excerpt: metaContent(document, "description"),
+    siteName: metaContent(document, "og:site_name"),
+    publishedTime: metaContent(document, "article:published_time"),
+    extraction: "fallback",
+  };
+}
+
+function metaContent(document, name) {
+  const meta = document.querySelector(`meta[name="${name}"], meta[property="${name}"]`);
+  return meta?.getAttribute("content")?.trim() || null;
+}
+
+/**
+ * Copies the real source of lazy-loaded images into `src`/`srcset`. Without it,
+ * Readability sees placeholder GIFs (or no source at all) and the Markdown loses
+ * every image on most modern news sites.
+ */
+function revealLazyImages(document) {
+  for (const img of document.querySelectorAll("img")) {
+    const src = LAZY_SRC_ATTRS.map((a) => img.getAttribute(a)).find(Boolean);
+    if (src && (!img.getAttribute("src") || isPlaceholder(img.getAttribute("src")))) {
+      img.setAttribute("src", src);
+    }
+
+    const srcset = LAZY_SRCSET_ATTRS.map((a) => img.getAttribute(a)).find(Boolean);
+    if (srcset && !img.getAttribute("srcset")) img.setAttribute("srcset", srcset);
+  }
+}
+
+function isPlaceholder(src) {
+  return src.startsWith("data:") || /(?:blank|spacer|placeholder|pixel)\.(?:gif|png)/i.test(src);
+}
+
+/**
+ * Readability usually strips the page's own <h1> as a duplicate of the title,
+ * so the title is put back as a heading, with the byline under it, unless the
+ * content already opens with it.
+ */
+function renderMarkdown(article) {
+  const body = turndown.turndown(article.content ?? "").trim();
+  const title = article.title?.trim();
+
+  const header = [];
+  if (title && !opensWithTitle(body, title)) header.push(`# ${title}`);
+  if (article.byline?.trim()) header.push(`_${article.byline.trim()}_`);
+
+  return [...header, body].filter(Boolean).join("\n\n") + "\n";
+}
+
+function opensWithTitle(markdown, title) {
+  const firstLine = markdown.split("\n", 1)[0].replace(/^#+\s*/, "").trim();
+  return firstLine.toLowerCase() === title.toLowerCase();
 }
