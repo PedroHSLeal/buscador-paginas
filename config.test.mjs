@@ -33,7 +33,6 @@ test("parseConfig applies documented defaults", () => {
   assert.equal(config.concurrency, 8);
   assert.equal(config.timeout, 30000);
   assert.equal(config.maxBytes, 10485760);
-  assert.equal(config.checkpointEvery, 25);
   assert.equal(config.perHostDelay, 1000);
   assert.equal(config.maxRetries, 3);
 });
@@ -54,13 +53,11 @@ test("parseConfig reads every numeric option", () => {
 
     "--timeout", "5000",
     "--max-bytes", "1024",
-    "--checkpoint-every", "7",
   ]);
 
   assert.equal(config.concurrency, 3);
   assert.equal(config.timeout, 5000);
   assert.equal(config.maxBytes, 1024);
-  assert.equal(config.checkpointEvery, 7);
 });
 
 test("parseConfig rejects a non-numeric value for a numeric option", () => {
@@ -69,7 +66,7 @@ test("parseConfig rejects a non-numeric value for a numeric option", () => {
 });
 
 test("parseConfig rejects zero and negative values for numeric options", () => {
-  for (const flag of ["--concurrency", "--timeout", "--max-bytes", "--checkpoint-every"]) {
+  for (const flag of ["--concurrency", "--timeout", "--max-bytes"]) {
     for (const value of ["0", "-5"]) {
       assert.throws(
         () => parseConfig(["--file", "u.txt", "--user-agent", UA, flag, value]),

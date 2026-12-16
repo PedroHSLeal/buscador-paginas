@@ -1,6 +1,12 @@
 # Plan: incremental checkpoint journal for links-db.json
 
-Status: proposed, not implemented.
+Status: implemented, together with option B of the memory analysis. The
+journal became the database itself: `links-db.jsonl` is appended to while the
+program runs and compacted at the end of each stage, and only a small working
+set (status, plus the base url of pages awaiting conversion) is kept in memory.
+Measured on 100,000 urls: 8.9 MB in memory instead of 49.8 MB, and peaks of
+about 20 MB instead of 90 MB on load and 130 MB on save. The rest of this
+document is the original proposal.
 
 ## Problem
 

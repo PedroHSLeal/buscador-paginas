@@ -1,8 +1,11 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 import { convertToMarkdown } from "./convert-to-markdown.mjs";
-import { entriesToConvert, markProcessed, saveDatabase } from "./links-db.mjs";
+import { entriesToConvert, markProcessed } from "./links-db.mjs";
 import { pool } from "./pool.mjs";
+
+/** How often, in pages, progress is logged. */
+const PROGRESS_EVERY = 100;
 
 /**
  * Converts every saved-but-unconverted page to Markdown and extracted-article
@@ -11,7 +14,7 @@ import { pool } from "./pool.mjs";
  * @param {object} args
  * @param {object} args.db
  * @param {ReturnType<import("./paths.mjs").workspacePaths>} args.paths
- * @param {{concurrency: number, checkpointEvery: number}} args.config
+ * @param {{concurrency: number}} args.config
  * @param {(message: string) => void} [args.log]
  * @param {Array<[string, string]>} [args.queue] `[key, baseUrl]` pairs to convert;
  *   defaults to every unprocessed saved entry
@@ -56,9 +59,8 @@ export async function runConvertStage({ db, paths, config, log = console.log, qu
         log(`no database entry for ${key}; skipping its status update`);
       }
 
-      if (report.attempted % config.checkpointEvery === 0) {
-        await saveDatabase(paths.db, db);
-        log(`checkpoint: ${report.attempted}/${items.length} pages converted`);
+      if (report.attempted % PROGRESS_EVERY === 0) {
+        log(`progress: ${report.attempted}/${items.length} pages converted`);
       }
     },
   });

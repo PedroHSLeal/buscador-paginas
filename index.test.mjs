@@ -5,7 +5,7 @@ import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { loadDatabase } from "./links-db.mjs";
+import { closeDatabase, entryState, loadDatabase } from "./links-db.mjs";
 import { workspacePaths } from "./paths.mjs";
 import { urlKey } from "./url.mjs";
 import { withTempDir, withServer, readableHtml } from "./fixtures.mjs";
@@ -102,12 +102,16 @@ test("crawl creates the workspace and runs both stages end to end", async () => 
       assert.equal(code, 0, `expected success, got: ${stdout}`);
 
       const paths = workspacePaths(out);
+      // Compacted at the end of the run: the version line, then one line per url.
+      const lines = (await readFile(paths.db, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+      assert.equal(lines.length, 3);
+
       const db = await loadDatabase(paths.db);
+      await closeDatabase(db);
       const keyA = urlKey(`${base}/a`);
 
-      assert.equal(Object.keys(db.entries).length, 2);
-      assert.equal(db.entries[keyA].status, "saved");
-      assert.equal(db.entries[keyA].processed, true);
+      assert.equal(db.index.size, 2);
+      assert.deepEqual(entryState(db, keyA), { status: "saved", processed: true });
 
       assert.match(await readFile(paths.savedFile(keyA), "utf8"), /End To End/);
       assert.match(await readFile(paths.markdownFile(keyA), "utf8"), /meaningful content/);
@@ -159,7 +163,7 @@ test("crawl refuses a database it does not understand rather than corrupting it"
     const paths = workspacePaths(out);
     const { mkdir } = await import("node:fs/promises");
     await mkdir(paths.root, { recursive: true });
-    await writeFile(paths.db, JSON.stringify({ saved: {}, failed: [] }));
+    await writeFile(paths.legacyDb, JSON.stringify({ saved: {}, failed: [] }));
 
     const listFile = join(dir, "urls.txt");
     await writeFile(listFile, "https://example.com/a\n");
@@ -203,8 +207,9 @@ test("crawl obeys robots.txt end to end and reports what it skipped", async () =
       );
 
       const db = await loadDatabase(workspacePaths(out).db);
-      assert.equal(db.entries[urlKey(`${base}/private/secret`)].status, "skipped");
-      assert.equal(db.entries[urlKey(`${base}/open`)].status, "saved");
+      await closeDatabase(db);
+      assert.equal(entryState(db, urlKey(`${base}/private/secret`)).status, "skipped");
+      assert.equal(entryState(db, urlKey(`${base}/open`)).status, "saved");
     });
   });
 });

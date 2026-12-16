@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { prepareTargets, runCrawlStage } from "./crawl-stage.mjs";
-import { emptyDatabase, makeEntry, putEntry, loadDatabase } from "./links-db.mjs";
+import { emptyDatabase, loadDatabase, makeEntry, putEntry, readEntries } from "./links-db.mjs";
 import { workspacePaths, ensureWorkspace } from "./paths.mjs";
 import { urlKey } from "./url.mjs";
 import { withTempDir, withServer, withRobots, TEST_USER_AGENT } from "./fixtures.mjs";
@@ -17,7 +17,6 @@ function config(overrides = {}) {
     timeout: 2000,
     maxBytes: 65536,
     userAgent: TEST_USER_AGENT,
-    checkpointEvery: 25,
     perHostDelay: 0,
     maxRetries: 0,
     ...overrides,
@@ -114,7 +113,7 @@ test("prepareTargets reports a missing input file clearly", async () => {
 test("runCrawlStage saves html and records a saved entry", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       res.writeHead(200, { "content-type": "text/html", etag: 'W/"v1"' });
@@ -130,7 +129,7 @@ test("runCrawlStage saves html and records a saved entry", async () => {
       assert.deepEqual(report, { attempted: 1, saved: 1, failed: 0, skipped: 0 });
       assert.equal(await readFile(paths.savedFile(key), "utf8"), "<p>hello</p>");
 
-      const entry = db.entries[key];
+      const entry = (await readEntries(db))[key];
       assert.equal(entry.status, "saved");
       assert.equal(entry.httpStatus, 200);
       assert.equal(entry.etag, 'W/"v1"');
@@ -142,7 +141,7 @@ test("runCrawlStage saves html and records a saved entry", async () => {
 test("runCrawlStage writes sanitized headers to their own file", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       res.writeHead(200, {
@@ -167,7 +166,7 @@ test("runCrawlStage writes sanitized headers to their own file", async () => {
 test("runCrawlStage records a failure with its error and writes no html", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       res.writeHead(500, { "content-type": "text/html" });
@@ -181,8 +180,8 @@ test("runCrawlStage records a failure with its error and writes no html", async 
       });
 
       assert.deepEqual(report, { attempted: 1, saved: 0, failed: 1, skipped: 0 });
-      assert.equal(db.entries[key].status, "failed");
-      assert.equal(db.entries[key].httpStatus, 500);
+      assert.equal((await readEntries(db))[key].status, "failed");
+      assert.equal((await readEntries(db))[key].httpStatus, 500);
       await assert.rejects(() => readFile(paths.savedFile(key), "utf8"), /ENOENT/);
     });
   });
@@ -191,7 +190,7 @@ test("runCrawlStage records a failure with its error and writes no html", async 
 test("runCrawlStage keeps the redirect target on the entry", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       if (req.url === "/final") {
@@ -206,7 +205,7 @@ test("runCrawlStage keeps the redirect target on the entry", async () => {
 
       await runCrawlStage({ targets: [target(url)], db, paths, config: config(), log: silent });
 
-      assert.equal(db.entries[urlKey(url)].redirectUrl, `${base}/final`);
+      assert.equal((await readEntries(db))[urlKey(url)].redirectUrl, `${base}/final`);
     });
   });
 });
@@ -214,7 +213,7 @@ test("runCrawlStage keeps the redirect target on the entry", async () => {
 test("runCrawlStage isolates one failure from the rest of the batch", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       if (req.url === "/bad") {
@@ -234,23 +233,20 @@ test("runCrawlStage isolates one failure from the rest of the batch", async () =
   });
 });
 
-test("runCrawlStage checkpoints the database during the run", async () => {
+test("runCrawlStage records each result on disk as it happens", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer(withRobots((req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<p>x</p>");
     }), async (base) => {
-      const targets = ["/a", "/b", "/c", "/d"].map(p => target(`${base}${p}`));
+      const targets = ["/a", "/b", "/c"].map(p => target(`${base}${p}`));
 
-      await runCrawlStage({
-        targets, db, paths, config: config({ checkpointEvery: 2 }), log: silent,
-      });
+      await runCrawlStage({ targets, db, paths, config: config(), log: silent });
 
-      const onDisk = await loadDatabase(paths.db);
-      assert.ok(Object.keys(onDisk.entries).length >= 2, "checkpoint must reach disk");
+      assert.equal(Object.keys(await readEntries(db)).length, 3);
     });
   });
 });
@@ -258,14 +254,14 @@ test("runCrawlStage checkpoints the database during the run", async () => {
 test("runCrawlStage handles an empty target list without touching the database", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     const report = await runCrawlStage({
       targets: [], db, paths, config: config(), log: silent,
     });
 
     assert.deepEqual(report, { attempted: 0, saved: 0, failed: 0, skipped: 0 });
-    assert.deepEqual(db.entries, {});
+    assert.equal(db.index.size, 0);
   });
 });
 
@@ -274,7 +270,7 @@ test("runCrawlStage handles an empty target list without touching the database",
 test("runCrawlStage skips a url robots.txt disallows and never requests it", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     const requested = [];
 
     await withServer((req, res) => {
@@ -295,8 +291,8 @@ test("runCrawlStage skips a url robots.txt disallows and never requests it", asy
       });
 
       assert.deepEqual(report, { attempted: 1, saved: 0, failed: 0, skipped: 1 });
-      assert.equal(db.entries[key].status, "skipped");
-      assert.equal(db.entries[key].error.name, "RobotsDisallowed");
+      assert.equal((await readEntries(db))[key].status, "skipped");
+      assert.equal((await readEntries(db))[key].error.name, "RobotsDisallowed");
       assert.ok(
         !requested.includes("/private/secret"),
         `a disallowed url must never be requested, saw ${JSON.stringify(requested)}`,
@@ -308,7 +304,7 @@ test("runCrawlStage skips a url robots.txt disallows and never requests it", asy
 test("runCrawlStage crawls what robots.txt permits in the same batch", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer((req, res) => {
       if (req.url === "/robots.txt") {
@@ -331,7 +327,7 @@ test("runCrawlStage crawls what robots.txt permits in the same batch", async () 
 test("runCrawlStage skips a host whose robots.txt is unavailable", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     const requested = [];
 
     await withServer((req, res) => {
@@ -357,7 +353,7 @@ test("runCrawlStage skips a host whose robots.txt is unavailable", async () => {
 test("runCrawlStage fetches robots.txt once for a host with many urls", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     let robotsRequests = 0;
 
     await withServer((req, res) => {
@@ -382,7 +378,7 @@ test("runCrawlStage fetches robots.txt once for a host with many urls", async ()
 test("runCrawlStage obeys a Crawl-delay longer than the configured delay", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     const times = [];
 
     await withServer((req, res) => {
@@ -413,7 +409,7 @@ test("runCrawlStage obeys a Crawl-delay longer than the configured delay", async
 test("runCrawlStage does not spend the per-host delay on urls robots.txt refused", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
 
     await withServer((req, res) => {
       if (req.url === "/robots.txt") {
@@ -442,7 +438,7 @@ test("runCrawlStage does not spend the per-host delay on urls robots.txt refused
 test("runCrawlStage still rate limits the requests it does make", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     const times = [];
 
     await withServer((req, res) => {
@@ -474,7 +470,7 @@ test("runCrawlStage never issues two concurrent requests to one host", async () 
 
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     let active = 0;
     let maxActive = 0;
 
@@ -499,7 +495,7 @@ test("runCrawlStage never issues two concurrent requests to one host", async () 
 test("runCrawlStage retries a transient failure and records the eventual success", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     let attempts = 0;
 
     await withServer(withRobots((req, res) => {
@@ -532,7 +528,7 @@ test("runCrawlStage retries a transient failure and records the eventual success
 test("runCrawlStage does not retry a 404", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     let attempts = 0;
 
     await withServer(withRobots((req, res) => {
@@ -556,7 +552,7 @@ test("runCrawlStage does not retry a 404", async () => {
 test("runCrawlStage gives up after the retry budget and records the failure", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
+    const db = await loadDatabase(paths.db);
     let attempts = 0;
 
     await withServer(withRobots((req, res) => {
@@ -576,7 +572,7 @@ test("runCrawlStage gives up after the retry budget and records the failure", as
 
       assert.deepEqual(report, { attempted: 1, saved: 0, failed: 1, skipped: 0 });
       assert.equal(attempts, 3, "one attempt plus two retries");
-      assert.equal(db.entries[urlKey(url)].httpStatus, 503);
+      assert.equal((await readEntries(db))[urlKey(url)].httpStatus, 503);
     });
   });
 });

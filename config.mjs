@@ -67,13 +67,6 @@ const OPTIONS = {
     describe: "Retry attempts for timeouts, 429 and 5xx responses.",
     placeholder: "<n>",
   },
-  "checkpoint-every": {
-    type: "string",
-    default: "25",
-    numeric: true,
-    describe: "Write the database to disk every N processed items.",
-    placeholder: "<n>",
-  },
   help: {
     type: "boolean",
     short: "h",
@@ -111,7 +104,7 @@ export class UsageError extends Error {
  * @param {string[]} argv arguments after the script name
  * @returns {{command: string, file: string|undefined, out: string, concurrency: number,
  *   timeout: number, maxBytes: number, userAgent: string, perHostDelay: number,
- *   maxRetries: number, checkpointEvery: number, help: boolean, version: boolean}}
+ *   maxRetries: number, help: boolean, version: boolean}}
  * @throws {UsageError}
  */
 export function parseConfig(argv) {
@@ -157,7 +150,6 @@ export function parseConfig(argv) {
     userAgent: values["user-agent"] ?? OPTIONS["user-agent"].default,
     perHostDelay: nonNegativeInteger("per-host-delay", values["per-host-delay"]),
     maxRetries: nonNegativeInteger("max-retries", values["max-retries"]),
-    checkpointEvery: positiveInteger("checkpoint-every", values["checkpoint-every"]),
     help,
     version,
   };
@@ -251,7 +243,7 @@ OUTPUT
   Everything is written under --out (default: pages), keyed by a hash of the
   normalized URL, so re-running never duplicates a page:
 
-    links-db.json          index of every URL, its status and its metadata
+    links-db.jsonl         index of every URL, its status and its metadata
     saved/<key>.html       the fetched HTML
     headers/<key>.json     response headers, credential headers removed
     markdowned/<key>.md    the readable article as Markdown

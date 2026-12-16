@@ -69,7 +69,6 @@ same option table the parser uses, so it cannot drift out of date.
 | `--user-agent <string>` | — | Required. Must include a contact URL or email. |
 | `--per-host-delay <ms>` | `1000` | Minimum gap between requests to one host. |
 | `--max-retries <n>` | `3` | Retry attempts for timeouts, 429 and 5xx. |
-| `--checkpoint-every <n>` | `25` | Write the database to disk every N processed items. |
 | `--help`, `-h` | — | Show help and exit. |
 | `--version` | — | Print the version and exit. |
 
@@ -129,7 +128,7 @@ and re-running never duplicates a page:
 
 ```
 pages/
-  links-db.json                  index of every URL, its status and metadata
+  links-db.jsonl                 index of every URL, its status and metadata
   saved/<key>.html               the fetched HTML, decoded and stored as UTF-8
   headers/<key>.json             response headers, credential headers removed
   markdowned/<key>.md            the readable article as Markdown
@@ -148,31 +147,16 @@ then the `Content-Type` charset, then a `<meta>` declaration, then UTF-8, with
 windows-1252 for undeclared bytes that are not valid UTF-8), so accented text
 on Latin-1 sites survives. Pages saved by an older build that decoded
 everything as UTF-8 lost those characters for good: delete their entries from
-`links-db.json` to fetch them again.
+`links-db.jsonl` to fetch them again.
 
 ### The database
 
-`links-db.json` is the index. One entry per URL, keyed by its hash:
+`links-db.jsonl` is the index, in [JSON Lines](https://jsonlines.org/): a
+version line, then one entry per line, keyed by the URL's hash:
 
-```json
-{
-  "version": 2,
-  "entries": {
-    "2936180835e275dfd91c7ef51e2f3722": {
-      "url": "https://en.wikipedia.org/wiki/Web_crawler",
-      "sourceUrl": "https://en.wikipedia.org/wiki/Web_crawler",
-      "redirectUrl": null,
-      "status": "saved",
-      "httpStatus": 200,
-      "contentType": "text/html; charset=UTF-8",
-      "etag": null,
-      "lastModified": "Thu, 23 Jul 2026 11:48:07 GMT",
-      "fetchedAt": "2026-08-06T19:34:16.659Z",
-      "error": null,
-      "processed": true
-    }
-  }
-}
+```
+{"version":3}
+{"key":"2936180835e275dfd91c7ef51e2f3722","url":"https://en.wikipedia.org/wiki/Web_crawler","sourceUrl":"https://en.wikipedia.org/wiki/Web_crawler","redirectUrl":null,"status":"saved","httpStatus":200,"contentType":"text/html; charset=UTF-8","etag":null,"lastModified":"Thu, 23 Jul 2026 11:48:07 GMT","fetchedAt":"2026-08-06T19:34:16.659Z","error":null,"processed":true}
 ```
 
 | `status` | Meaning |
@@ -187,10 +171,26 @@ drops the default port and the fragment, and resolves dot segments. It
 deliberately does **not** strip trailing slashes or reorder query parameters,
 since both can identify genuinely different pages.
 
-Writes are atomic: the database is written to a temporary file and renamed, so an
-interrupted run cannot leave a half-written index. Progress is checkpointed every
-`--checkpoint-every` items, so an interrupted long crawl resumes without redoing
-everything.
+While a run is in progress, each result is appended to the file as it happens,
+and a conversion adds a short `{"key":...,"processed":true}` line rather than
+rewriting its entry. Recording a result therefore costs one small write however
+large the database is, and an interrupted run loses at most the result being
+written: a last line cut short by a crash is ignored on the next start. At the
+end of each stage the file is compacted, streaming and atomically (temporary
+file, then rename), back to one line per URL with the updates applied. After a
+completed run, every line but the first is one whole entry.
+
+Only what the program consults stays in memory: for each URL its status, and
+for a saved page still waiting for conversion its base URL, about 100 bytes per
+URL. The other fields are read back from the file only when compacting, one
+line at a time, so a 100,000-URL database takes about 9 MB of memory instead of
+the 50 MB it took as a single JSON object, with no spike when it is saved.
+
+To read it, for example the URLs that failed:
+
+```sh
+jq -r 'select(.status == "failed") | .url' pages/links-db.jsonl
+```
 
 ### Credentials are never stored
 
@@ -209,12 +209,21 @@ Re-running with the same URL list is safe and does nothing:
 ```
 
 A URL already in the database — saved, failed or skipped — is not fetched again.
-To retry something, remove its entry from `links-db.json`.
+To retry something, remove its lines from `links-db.jsonl` while no run is in
+progress, for example every failure:
 
-## Older workspaces are not upgraded
+```sh
+grep -v '"status":"failed"' pages/links-db.jsonl > tmp && mv tmp pages/links-db.jsonl
+```
 
-There is no migration path. If `links-db.json` is not the current format, the tool
-refuses to touch it rather than risk corrupting it:
+## Older workspaces
+
+A workspace with a version 2 `links-db.json` (one JSON object) is migrated
+automatically on the first run: the entries are rewritten as
+`links-db.jsonl`, and the old file is kept as `links-db.json.v2.bak`, which can
+be deleted once the new database is confirmed good.
+
+Anything older is refused rather than risking corruption:
 
 ```
 error: links-db.json predates the current format and cannot be read. Point --out
@@ -256,16 +265,16 @@ bounded worker pool.
 | `config.mjs` | argv to a validated config. The single source of truth for the CLI surface and the help text. |
 | `url.mjs` | URL normalization and the hash used to key everything. |
 | `paths.mjs` | Derives every workspace path from `--out` and creates the directories. |
-| `links-db.mjs` | Loads, queries and atomically saves the index. Refuses unknown formats. |
+| `links-db.mjs` | The index: appends each update, keeps a small working set in memory, compacts atomically. Migrates version 2, refuses older formats. |
 | `headers.mjs` | Flattens response headers and strips credential-bearing ones. |
 | `robots.mjs` | Fetches, caches and applies `robots.txt`. Fails closed. |
 | `retry.mjs` | Decides what is retryable and how long to wait. |
 | `scheduler.mjs` | Host-aware bounded scheduling for the crawl stage. |
 | `pool.mjs` | Plain bounded worker pool for the convert stage. |
 | `crawl.mjs` | One HTTP request, with timeout and size and type guards. No persistence. |
-| `crawl-stage.mjs` | Drives the crawl: robots, scheduling, retries, persistence, checkpoints. |
+| `crawl-stage.mjs` | Drives the crawl: robots, scheduling, retries, persistence. |
 | `convert-to-markdown.mjs` | HTML to article plus Markdown. |
-| `convert-stage.mjs` | Drives the conversion and checkpoints progress. |
+| `convert-stage.mjs` | Drives the conversion and records each result. |
 
 Dependencies point one way only, from `index` through the stages to the leaves.
 No module imports a stage, and `url`, `headers`, `retry`, `scheduler`, `pool`,

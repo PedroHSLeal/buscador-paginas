@@ -3,7 +3,7 @@ import { basename } from "node:path";
 
 import { fetchPage } from "./crawl.mjs";
 import { indexedHeaderFields } from "./headers.mjs";
-import { hasEntry, makeEntry, putEntry, saveDatabase } from "./links-db.mjs";
+import { hasEntry, makeEntry, putEntry } from "./links-db.mjs";
 import { withRetry } from "./retry.mjs";
 import { createRobotsGate } from "./robots.mjs";
 import { runHostAware } from "./scheduler.mjs";
@@ -77,9 +77,9 @@ export async function prepareTargets(filePath, db) {
  *      `--per-host-delay` and any Crawl-delay robots.txt asks for.
  *   3. Transient failures are retried with backoff, honouring Retry-After.
  *
- * Fetching and file writes happen in parallel across hosts; database mutation and
- * checkpointing run in the scheduler's serialized collector, so there is a single
- * writer.
+ * Fetching and file writes happen in parallel across hosts; database updates
+ * run in the scheduler's serialized collector, so there is a single writer, and
+ * each one is appended to the database file as it happens.
  *
  * @returns {Promise<{attempted: number, saved: number, failed: number, skipped: number}>}
  */
@@ -179,15 +179,17 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
       }
       report[entry.status]++;
 
-      if (report.attempted % config.checkpointEvery === 0) {
-        await saveDatabase(paths.db, db);
-        log(`checkpoint: ${report.attempted}/${total} urls processed`);
+      if (report.attempted % PROGRESS_EVERY === 0) {
+        log(`progress: ${report.attempted}/${total} urls processed`);
       }
     },
   });
 
   return report;
 }
+
+/** How often, in urls, progress is logged. */
+const PROGRESS_EVERY = 100;
 
 function originOf(url) {
   try {

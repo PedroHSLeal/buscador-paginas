@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -15,12 +15,18 @@ import {
   entriesToConvert,
   markProcessed,
   countByStatus,
+  closeDatabase,
+  readEntries,
+  entryState,
 } from "./links-db.mjs";
 import { withTempDir } from "./fixtures.mjs";
 
-test("emptyDatabase is versioned and has no entries", () => {
-  assert.deepEqual(emptyDatabase(), { version: DB_VERSION, entries: {} });
-  assert.equal(DB_VERSION, 2);
+test("emptyDatabase has no entries and no file", () => {
+  const db = emptyDatabase();
+
+  assert.equal(db.index.size, 0);
+  assert.equal(db.path, null);
+  assert.equal(DB_VERSION, 3);
 });
 
 test("makeEntry fills every field with an explicit default", () => {
@@ -49,78 +55,143 @@ test("makeEntry keeps a distinct sourceUrl for traceability", () => {
   assert.equal(entry.sourceUrl, "HTTP://X.com/a#frag");
 });
 
-test("loadDatabase creates a versioned database when none exists", async () => {
+const lines = async (path) => (await readFile(path, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+
+test("loadDatabase creates a database file that starts with its version", async () => {
   await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
+    const dbPath = join(dir, "links-db.jsonl");
 
     const db = await loadDatabase(dbPath);
+    await closeDatabase(db);
 
-    assert.deepEqual(db, emptyDatabase());
-    assert.deepEqual(JSON.parse(await readFile(dbPath, "utf8")), emptyDatabase());
+    assert.equal(db.index.size, 0);
+    assert.deepEqual(await lines(dbPath), [{ version: DB_VERSION }]);
   });
 });
 
-test("loadDatabase round-trips a saved database", async () => {
+test("loadDatabase replays what an earlier run appended", async () => {
   await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    const db = emptyDatabase();
-    putEntry(db, "k1", makeEntry({ url: "https://x.com/a", status: "saved" }));
+    const dbPath = join(dir, "links-db.jsonl");
+    const first = await loadDatabase(dbPath);
+    putEntry(first, "a", makeEntry({ url: "https://x.com/1", status: "saved", httpStatus: 200 }));
+    putEntry(first, "b", makeEntry({ url: "https://x.com/2", status: "saved" }));
+    putEntry(first, "c", makeEntry({ url: "https://x.com/3", status: "failed" }));
+    markProcessed(first, "a", true);
+    await closeDatabase(first);
 
-    await saveDatabase(dbPath, db);
+    const db = await loadDatabase(dbPath);
+    await closeDatabase(db);
 
-    assert.deepEqual(await loadDatabase(dbPath), db);
+    assert.deepEqual(entryState(db, "a"), { status: "saved", processed: true });
+    assert.deepEqual(entriesToConvert(db), [["b", "https://x.com/2"]]);
+    assert.deepEqual(countByStatus(db), { total: 3, saved: 2, failed: 1, skipped: 0, processed: 1 });
+    const entries = await readEntries(db);
+    assert.equal(entries.a.httpStatus, 200);
+    assert.equal(entries.a.processed, true);
   });
 });
 
-test("loadDatabase refuses a database predating the current format", async () => {
+test("saveDatabase compacts the file to one full line per key", async () => {
   await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    await writeFile(dbPath, JSON.stringify({ saved: { u1: { sourceUrl: "https://x.com/a" } }, failed: [] }));
+    const dbPath = join(dir, "links-db.jsonl");
+    const db = await loadDatabase(dbPath);
+    putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved" }));
+    putEntry(db, "b", makeEntry({ url: "https://x.com/2", status: "skipped" }));
+    markProcessed(db, "a", false);
+    markProcessed(db, "a", true);
 
+    await saveDatabase(db);
+    putEntry(db, "c", makeEntry({ url: "https://x.com/3", status: "failed" }));
+    await closeDatabase(db);
+
+    const onDisk = await lines(dbPath);
+    assert.deepEqual(onDisk.map((l) => l.key ?? "header"), ["header", "a", "b", "c"]);
+    assert.equal(onDisk[1].processed, true);
+    assert.ok(!(await readdir(dir)).some((name) => name.endsWith(".tmp")));
+  });
+});
+
+test("saveDatabase keeps only the latest line of a key written twice", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.jsonl");
+    const db = await loadDatabase(dbPath);
+    putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "failed" }));
+    putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved" }));
+
+    await saveDatabase(db);
+    await closeDatabase(db);
+
+    const onDisk = await lines(dbPath);
+    assert.equal(onDisk.length, 2);
+    assert.equal(onDisk[1].status, "saved");
+  });
+});
+
+test("loadDatabase ignores a last line cut short by a crash", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.jsonl");
+    await writeFile(dbPath, `{"version":${DB_VERSION}}\n{"key":"a","url":"https://x.com/1","status":"saved","processed":false}\n{"key":"b","url":"htt`);
+
+    const db = await loadDatabase(dbPath);
+    await closeDatabase(db);
+
+    assert.equal(hasEntry(db, "a"), true);
+    assert.equal(hasEntry(db, "b"), false);
+  });
+});
+
+test("loadDatabase reports a corrupt line in the middle of the file", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.jsonl");
+    await writeFile(dbPath, `{"version":${DB_VERSION}}\nnot json\n{"key":"a","url":"https://x.com/1","status":"saved"}\n`);
+
+    await assert.rejects(() => loadDatabase(dbPath), /not valid JSON Lines/);
+  });
+});
+
+test("loadDatabase refuses a file without a version line or with another version", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "links-db.jsonl");
+
+    await writeFile(dbPath, `{"key":"a","url":"https://x.com/1","status":"saved"}\n`);
     await assert.rejects(() => loadDatabase(dbPath), DatabaseVersionError);
-    await assert.rejects(() => loadDatabase(dbPath), /cannot be read/);
+
+    await writeFile(dbPath, `{"version":99}\n`);
+    await assert.rejects(() => loadDatabase(dbPath), /version 99/);
   });
 });
 
-test("loadDatabase refuses an unknown future version rather than guessing", async () => {
+test("loadDatabase migrates a version 2 links-db.json once and keeps it as a backup", async () => {
   await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    await writeFile(dbPath, JSON.stringify({ version: 99, entries: {} }));
+    const dbPath = join(dir, "links-db.jsonl");
+    const legacyPath = join(dir, "links-db.json");
+    await writeFile(legacyPath, JSON.stringify({
+      version: 2,
+      entries: {
+        a: makeEntry({ url: "https://x.com/1", status: "saved", processed: true, etag: "W/\"1\"" }),
+        b: makeEntry({ url: "https://x.com/2", status: "saved" }),
+      },
+    }));
 
-    await assert.rejects(() => loadDatabase(dbPath), DatabaseVersionError);
-    await assert.rejects(() => loadDatabase(dbPath), /99/);
+    const db = await loadDatabase(dbPath, { legacyPath });
+    const entries = await readEntries(db);
+    await closeDatabase(db);
+
+    assert.deepEqual(entriesToConvert(db), [["b", "https://x.com/2"]]);
+    assert.equal(entries.a.etag, "W/\"1\"");
+    assert.deepEqual((await readdir(dir)).sort(), ["links-db.json.v2.bak", "links-db.jsonl"]);
   });
 });
 
-test("loadDatabase reports a corrupt database clearly", async () => {
+test("loadDatabase refuses to migrate a database predating version 2", async () => {
   await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    await writeFile(dbPath, "{ not json");
+    const legacyPath = join(dir, "links-db.json");
+    await writeFile(legacyPath, JSON.stringify({ saved: [], failed: [] }));
 
-    await assert.rejects(() => loadDatabase(dbPath), /links-db\.json/);
-  });
-});
-
-test("saveDatabase leaves no temporary file behind", async () => {
-  await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-
-    await saveDatabase(dbPath, emptyDatabase());
-
-    await assert.rejects(() => readFile(`${dbPath}.tmp`, "utf8"), /ENOENT/);
-  });
-});
-
-test("saveDatabase overwrites an existing database", async () => {
-  await withTempDir(async (dir) => {
-    const dbPath = join(dir, "links-db.json");
-    await saveDatabase(dbPath, emptyDatabase());
-
-    const db = emptyDatabase();
-    putEntry(db, "k1", makeEntry({ url: "https://x.com/a", status: "saved" }));
-    await saveDatabase(dbPath, db);
-
-    assert.deepEqual(await loadDatabase(dbPath), db);
+    await assert.rejects(
+      () => loadDatabase(join(dir, "links-db.jsonl"), { legacyPath }),
+      DatabaseVersionError,
+    );
   });
 });
 
@@ -157,7 +228,7 @@ test("markProcessed records the outcome and reports that the entry existed", () 
   putEntry(db, "a", makeEntry({ url: "https://x.com/1", status: "saved" }));
 
   assert.equal(markProcessed(db, "a", true), true);
-  assert.equal(db.entries.a.processed, true);
+  assert.deepEqual(entryState(db, "a"), { status: "saved", processed: true });
 });
 
 test("markProcessed reports a missing entry instead of throwing", () => {

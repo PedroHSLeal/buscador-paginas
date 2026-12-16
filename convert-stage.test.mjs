@@ -4,14 +4,14 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { runConvertStage } from "./convert-stage.mjs";
-import { emptyDatabase, makeEntry, putEntry, loadDatabase } from "./links-db.mjs";
+import { closeDatabase, emptyDatabase, entryState, loadDatabase, makeEntry, putEntry, readEntries } from "./links-db.mjs";
 import { workspacePaths, ensureWorkspace } from "./paths.mjs";
 import { withTempDir, readableHtml } from "./fixtures.mjs";
 
 const silent = () => {};
 
 function config(overrides = {}) {
-  return { concurrency: 2, checkpointEvery: 25, ...overrides };
+  return { concurrency: 2, ...overrides };
 }
 
 async function workspace(dir) {
@@ -37,7 +37,7 @@ test("runConvertStage writes markdown and extracted json for a readable page", a
     const extracted = JSON.parse(await readFile(paths.extractedFile("k1"), "utf8"));
     assert.equal(extracted.title, "My Article");
 
-    assert.equal(db.entries.k1.processed, true);
+    assert.equal(entryState(db, "k1").processed, true);
   });
 });
 
@@ -75,7 +75,7 @@ test("runConvertStage marks an unreadable page as attempted but not converted", 
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
     assert.deepEqual(report, { attempted: 1, converted: 0, failed: 1 });
-    assert.equal(db.entries.k1.processed, false);
+    assert.equal(entryState(db, "k1").processed, false);
     await assert.rejects(() => readFile(paths.markdownFile("k1"), "utf8"), /ENOENT/);
   });
 });
@@ -95,7 +95,7 @@ test("runConvertStage logs the error when the saved html is missing", async () =
     });
 
     assert.deepEqual(report, { attempted: 1, converted: 0, failed: 1 });
-    assert.equal(db.entries.k1.processed, false);
+    assert.equal(entryState(db, "k1").processed, false);
     assert.ok(
       logged.some(m => m.includes("k1")),
       `the failure must be reported, got ${JSON.stringify(logged)}`,
@@ -143,28 +143,27 @@ test("runConvertStage isolates one failure from the rest of the batch", async ()
     const report = await runConvertStage({ db, paths, config: config(), log: silent });
 
     assert.deepEqual(report, { attempted: 3, converted: 2, failed: 1 });
-    assert.equal(db.entries.a.processed, true);
-    assert.equal(db.entries.b.processed, false);
-    assert.equal(db.entries.c.processed, true);
+    assert.equal(entryState(db, "a").processed, true);
+    assert.equal(entryState(db, "b").processed, false);
+    assert.equal(entryState(db, "c").processed, true);
   });
 });
 
-test("runConvertStage checkpoints the database during the run", async () => {
+test("runConvertStage records each conversion on disk as it happens", async () => {
   await withTempDir(async (dir) => {
     const paths = await workspace(dir);
-    const db = emptyDatabase();
-    for (const key of ["a", "b", "c", "d"]) {
+    const db = await loadDatabase(paths.db);
+    for (const key of ["a", "b"]) {
       putEntry(db, key, makeEntry({ url: `https://example.com/${key}`, status: "saved" }));
       await writeFile(paths.savedFile(key), readableHtml(key));
     }
 
-    await runConvertStage({ db, paths, config: config({ checkpointEvery: 2 }), log: silent });
+    await runConvertStage({ db, paths, config: config(), log: silent });
 
-    const onDisk = await loadDatabase(paths.db);
-    assert.ok(
-      Object.values(onDisk.entries).some(e => e.processed),
-      "checkpoint must reach disk",
-    );
+    const onDisk = await readEntries(db);
+    await closeDatabase(db);
+    assert.equal(onDisk.a.processed, true);
+    assert.equal(onDisk.b.processed, true);
   });
 });
 

@@ -3,7 +3,7 @@
 import { helpText, parseConfig, UsageError, versionText } from "./config.mjs";
 import { prepareTargets, runCrawlStage } from "./crawl-stage.mjs";
 import { runConvertStage } from "./convert-stage.mjs";
-import { countByStatus, loadDatabase, saveDatabase } from "./links-db.mjs";
+import { closeDatabase, countByStatus, loadDatabase, saveDatabase } from "./links-db.mjs";
 import { ensureWorkspace, workspacePaths } from "./paths.mjs";
 
 /*
@@ -15,8 +15,8 @@ import { ensureWorkspace, workspacePaths } from "./paths.mjs";
  *      extracted-article JSON.
  *
  * The database is written only from the pools' serialized result collectors, so
- * there is exactly one writer, with checkpoints every --checkpoint-every items
- * and atomic replacement on every write.
+ * there is exactly one writer. Each result is appended to links-db.jsonl as it
+ * happens, and the file is compacted, atomically, at the end of each stage.
  */
 
 await main();
@@ -51,17 +51,24 @@ async function main() {
 }
 
 async function crawl(config, paths) {
-  const db = await loadDatabase(paths.db);
+  const db = await loadDatabase(paths.db, { legacyPath: paths.legacyDb });
+  try {
+    await crawlAndConvert(config, paths, db);
+  } finally {
+    await closeDatabase(db);
+  }
+}
 
+async function crawlAndConvert(config, paths, db) {
   const crawled = await crawlNewUrls(config, paths, db);
-  await saveDatabase(paths.db, db);
+  await saveDatabase(db);
   console.log(
     `crawl finished: ${crawled.saved} saved, ${crawled.failed} failed, `
     + `${crawled.skipped} skipped by robots.txt`,
   );
 
   const converted = await runConvertStage({ db, paths, config, log: console.log });
-  await saveDatabase(paths.db, db);
+  await saveDatabase(db);
   console.log(`conversion finished: ${converted.converted} converted, ${converted.failed} unreadable`);
 
   const totals = countByStatus(db);

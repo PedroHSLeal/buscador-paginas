@@ -1,7 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-const DB_FILENAME = "links-db.json";
+const DB_FILENAME = "links-db.jsonl";
+/** The database file of version 2 and earlier, migrated on first load. */
+const LEGACY_DB_FILENAME = "links-db.json";
 
 /**
  * Derives every filesystem location from the workspace root.
@@ -21,6 +23,7 @@ export function workspacePaths(outDir) {
   return {
     root,
     db: join(root, DB_FILENAME),
+    legacyDb: join(root, LEGACY_DB_FILENAME),
     saved,
     headers,
     markdowned,

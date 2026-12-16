@@ -10,7 +10,8 @@ test("workspacePaths derives every location from the workspace root", () => {
   const paths = workspacePaths("/tmp/ws");
 
   assert.equal(paths.root, join("/tmp/ws"));
-  assert.equal(paths.db, join("/tmp/ws", "links-db.json"));
+  assert.equal(paths.db, join("/tmp/ws", "links-db.jsonl"));
+  assert.equal(paths.legacyDb, join("/tmp/ws", "links-db.json"));
   assert.equal(paths.saved, join("/tmp/ws", "saved"));
   assert.equal(paths.headers, join("/tmp/ws", "headers"));
   assert.equal(paths.markdowned, join("/tmp/ws", "markdowned"));
