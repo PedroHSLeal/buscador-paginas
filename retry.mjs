@@ -1,5 +1,3 @@
-import { setTimeout as pause } from "node:timers/promises";
-
 /** Failures that a later attempt cannot fix, whatever the status code. */
 const PERMANENT_ERRORS = new Set(["UnsupportedContentType", "ResponseTooLarge"]);
 
@@ -66,42 +64,4 @@ function retryAfterMs(value) {
 
   // A date already in the past means retry now, so fall back to normal backoff.
   return wait > 0 ? wait : null;
-}
-
-/**
- * Calls `attempt` until it succeeds or the retry budget runs out, returning the
- * last outcome either way. Never throws on its own.
- *
- * @template T
- * @param {() => Promise<T>} attempt
- * @param {object} options
- * @param {number} options.maxRetries retries after the first attempt; 0 disables
- * @param {(ms: number) => Promise<void>} [options.sleep]
- * @param {(message: string) => void} [options.log]
- */
-export async function withRetry(attempt, {
-  maxRetries,
-  baseDelay,
-  maxDelay,
-  jitter,
-  sleep = pause,
-  log,
-} = {}) {
-  let outcome = await attempt();
-
-  for (let retry = 1; retry <= maxRetries; retry++) {
-    if (!isRetryable(outcome)) return outcome;
-
-    const delay = retryDelay(outcome, retry, { baseDelay, maxDelay, jitter });
-
-    log?.(
-      `retry ${retry}/${maxRetries} in ${delay}ms after `
-      + `${outcome.error?.name ?? "failure"}: ${outcome.error?.message ?? ""}`.trimEnd(),
-    );
-
-    await sleep(delay);
-    outcome = await attempt();
-  }
-
-  return outcome;
 }

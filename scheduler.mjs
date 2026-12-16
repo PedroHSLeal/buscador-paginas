@@ -12,28 +12,39 @@ import { setTimeout as pause } from "node:timers/promises";
  * Hosts are served round-robin, so a slow host cannot starve the others and a
  * host with a long queue cannot monopolise the run.
  *
+ * Pacing is per request, not per target. Each call of `worker` is one step that
+ * makes at most one request, and reports it on `step`:
+ *
+ * - `step.contacted = false` when it made no request, so the host's window is
+ *   not reserved (a url refused by a cached robots.txt adds no load).
+ * - `step.hostDelay = ms` to raise the gap for this host from now on, for
+ *   example after reading Crawl-delay from robots.txt.
+ * - `step.again = ms` when the target needs another request: it goes back to
+ *   the front of its host's queue, to run once the host's gap and `ms` have both
+ *   passed. Its concurrency slot is freed while it waits, so a retry backing off
+ *   for thirty seconds does not hold up other hosts. The step's return value is
+ *   ignored.
+ *
+ * So the gap between any two requests to a host, whether a robots.txt fetch, a
+ * page or a retry, is at least the host's delay.
+ *
  * @template T, R
  * @param {Array<T & {url: string}>} targets
  * @param {object} options
  * @param {number} options.concurrency total requests in flight across all hosts
  * @param {number} options.perHostDelay minimum gap between requests to one host
- * @param {(target: T) => Promise<R>} options.worker
+ * @param {(target: T, step: Step) => Promise<R>} options.worker
  * @param {(result: {ok: boolean, value?: R, error?: unknown}, target: T) => unknown} [options.onResult]
- *   invoked once per target, serialized so collectors cannot race
- * @param {(result: {ok: boolean, value?: R}) => number|null} [options.delayFromResult]
- *   lets a result raise the delay for its host, for example after reading
- *   Crawl-delay from robots.txt
- * @param {(result: {ok: boolean, value?: R}) => boolean} [options.shouldDelay]
- *   return false when a result contacted nothing, so it does not reserve the
- *   host's rate-limit window
+ *   invoked once per target, when its last step is done, serialized so
+ *   collectors cannot race
+ *
+ * @typedef {{contacted: boolean, hostDelay: number|null, again: number|null}} Step
  */
 export async function runHostAware(targets, {
   concurrency,
   perHostDelay,
   worker,
   onResult,
-  delayFromResult,
-  shouldDelay,
 } = {}) {
   if (typeof worker !== "function") {
     throw new TypeError("runHostAware requires a worker function");
@@ -92,29 +103,37 @@ export async function runHostAware(targets, {
     inFlight++;
 
     void (async () => {
+      const step = { contacted: true, hostDelay: null, again: null };
       let result;
       try {
-        result = { ok: true, value: await worker(target) };
+        result = { ok: true, value: await worker(target, step) };
       } catch (error) {
         result = { ok: false, error };
+        step.again = null;
       }
 
-      const override = delayFromResult?.(result) ?? null;
-      if (override !== null && override > host.delay) host.delay = override;
+      if (step.hostDelay > host.delay) host.delay = step.hostDelay;
 
       // Measured from completion, so a slow response does not also incur the
-      // full delay on top of its own duration. A result that contacted nothing
+      // full delay on top of its own duration. A step that contacted nothing
       // added no load, so it does not reserve the window.
-      if (shouldDelay?.(result) ?? true) {
-        host.readyAt = Date.now() + host.delay;
+      const now = Date.now();
+      if (step.contacted) host.readyAt = now + host.delay;
+      if (step.again !== null) {
+        host.readyAt = Math.max(host.readyAt, now + step.again);
+        // Back to the front of its host's queue: the host's next request is
+        // this target's, not a new one.
+        host.queue[--host.next] = target;
       }
 
       host.busy = false;
-      if (host.next === host.queue.length) retire(host);
       inFlight--;
-      remaining--;
+      if (step.again === null) {
+        if (host.next === host.queue.length) retire(host);
+        remaining--;
+      }
 
-      if (onResult) {
+      if (onResult && step.again === null) {
         collectorChain = collectorChain
           .then(() => onResult(result, target))
           .catch(error => console.error("result collector failed:", error));

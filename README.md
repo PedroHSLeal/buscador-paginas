@@ -103,7 +103,9 @@ This crawler is built to be a good citizen of other people's servers.
   a timeout or an implausibly large file all count as unreadable. A `404` is
   different: it means no restrictions were published, so crawling proceeds.
 - **One request at a time per host**, with at least `--per-host-delay` between
-  them, or longer if `robots.txt` specifies a larger `Crawl-delay`.
+  them, or longer if `robots.txt` specifies a larger `Crawl-delay`. Every
+  request counts: the `robots.txt` fetch, each page and each retry, so a host
+  never sees two requests back to back.
   `--concurrency` is the total across all hosts, so many hosts make progress in
   parallel while no single host is hit hard.
 - **`--user-agent` must carry a contact URL or email.** A crawler nobody can
@@ -111,7 +113,9 @@ This crawler is built to be a good citizen of other people's servers.
   without one.
 - **Retries are conservative.** Timeouts, `429` and `5xx` are retried with
   exponential backoff and jitter, honouring `Retry-After` when the server sends
-  it. Any other `4xx` is a settled answer and is never retried.
+  it. Any other `4xx` is a settled answer and is never retried. A URL waiting
+  to retry goes back in its host's queue instead of holding a `--concurrency`
+  slot, so other hosts keep moving meanwhile.
 - **Non-HTML responses are rejected before the body is read**, and bodies over
   `--max-bytes` are abandoned mid-stream, so a large binary is never buffered
   into memory.

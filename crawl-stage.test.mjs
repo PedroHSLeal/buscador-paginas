@@ -466,6 +466,49 @@ test("runCrawlStage still rate limits the requests it does make", async () => {
   });
 });
 
+test("runCrawlStage paces every request to a host: robots.txt, pages and retries", async () => {
+  await withTempDir(async (dir) => {
+    const paths = await workspace(dir);
+    const db = await loadDatabase(paths.db);
+    const times = [];
+    let flaky = 0;
+
+    await withServer((req, res) => {
+      times.push(Date.now());
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("User-agent: *\n");
+        return;
+      }
+      if (req.url === "/flaky" && ++flaky === 1) {
+        res.writeHead(503, { "content-type": "text/html" });
+        res.end("down");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<p>x</p>");
+    }, async (base) => {
+      const targets = ["/flaky", "/b"].map(p => target(`${base}${p}`));
+
+      const report = await runCrawlStage({
+        targets,
+        db,
+        paths,
+        config: config({ perHostDelay: 120, concurrency: 4, maxRetries: 2, retryBaseDelay: 1 }),
+        log: silent,
+      });
+
+      assert.equal(report.saved, 2);
+      // robots.txt, /flaky (503), then /b and the retry of /flaky.
+      assert.equal(times.length, 4);
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i] - times[i - 1];
+        assert.ok(gap >= 100, `request ${i} came ${gap}ms after the previous one, expected 120ms`);
+      }
+    });
+  });
+});
+
 test("runCrawlStage never issues two concurrent requests to one host", async () => {
 
   await withTempDir(async (dir) => {

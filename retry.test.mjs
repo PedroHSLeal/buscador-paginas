@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isRetryable, retryDelay, withRetry } from "./retry.mjs";
+import { isRetryable, retryDelay } from "./retry.mjs";
 
 /** A successful fetchPage outcome. */
 const ok = { ok: true, httpStatus: 200, headers: {}, error: null };
@@ -110,97 +110,4 @@ test("retryDelay caps the wait so one host cannot stall the run", () => {
   const delay = retryDelay(outcome, 1, { baseDelay: 100, jitter: () => 0, maxDelay: 30000 });
 
   assert.equal(delay, 30000);
-});
-
-test("withRetry returns the first success without waiting", async () => {
-  const slept = [];
-  let calls = 0;
-
-  const result = await withRetry(async () => { calls++; return ok; }, {
-    maxRetries: 3,
-    sleep: async (ms) => { slept.push(ms); },
-  });
-
-  assert.equal(result.ok, true);
-  assert.equal(calls, 1);
-  assert.deepEqual(slept, []);
-});
-
-test("withRetry retries a retryable failure and returns the eventual success", async () => {
-  const slept = [];
-  let calls = 0;
-
-  const result = await withRetry(async () => {
-    calls++;
-    return calls < 3 ? failure({ httpStatus: 503, error: { name: "HttpError", message: "x" } }) : ok;
-  }, {
-    maxRetries: 3,
-    baseDelay: 10,
-    jitter: () => 0,
-    sleep: async (ms) => { slept.push(ms); },
-  });
-
-  assert.equal(result.ok, true);
-  assert.equal(calls, 3);
-  assert.deepEqual(slept, [10, 20]);
-});
-
-test("withRetry gives up after maxRetries and returns the last failure", async () => {
-  let calls = 0;
-
-  const result = await withRetry(async () => {
-    calls++;
-    return failure({ httpStatus: 503, error: { name: "HttpError", message: "still down" } });
-  }, {
-    maxRetries: 2,
-    baseDelay: 1,
-    jitter: () => 0,
-    sleep: async () => {},
-  });
-
-  assert.equal(result.ok, false);
-  assert.equal(result.error.message, "still down");
-  assert.equal(calls, 3, "one initial attempt plus two retries");
-});
-
-test("withRetry does not retry a permanent failure", async () => {
-  let calls = 0;
-
-  const result = await withRetry(async () => {
-    calls++;
-    return failure({ httpStatus: 404, error: { name: "HttpError", message: "gone" } });
-  }, { maxRetries: 3, sleep: async () => {} });
-
-  assert.equal(result.ok, false);
-  assert.equal(calls, 1);
-});
-
-test("withRetry with retries disabled attempts exactly once", async () => {
-  let calls = 0;
-
-  await withRetry(async () => {
-    calls++;
-    return failure({ httpStatus: 503, error: { name: "HttpError", message: "x" } });
-  }, { maxRetries: 0, sleep: async () => {} });
-
-  assert.equal(calls, 1);
-});
-
-test("withRetry reports each retry so a slow host is visible", async () => {
-  const logged = [];
-  let calls = 0;
-
-  await withRetry(async () => {
-    calls++;
-    return calls < 2 ? failure({ httpStatus: 503, error: { name: "HttpError", message: "x" } }) : ok;
-  }, {
-    maxRetries: 3,
-    baseDelay: 1,
-    jitter: () => 0,
-    sleep: async () => {},
-    log: (message) => logged.push(message),
-  });
-
-  assert.equal(logged.length, 1);
-  assert.match(logged[0], /retry/i);
 });

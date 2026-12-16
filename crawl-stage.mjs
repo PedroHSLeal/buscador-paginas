@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { fetchPage } from "./crawl.mjs";
 import { indexedHeaderFields } from "./headers.mjs";
 import { hasEntry, makeEntry, putEntry } from "./links-db.mjs";
-import { withRetry } from "./retry.mjs";
+import { isRetryable, retryDelay } from "./retry.mjs";
 import { createRobotsGate } from "./robots.mjs";
 import { runHostAware } from "./scheduler.mjs";
 import { normalizeUrl, urlKey } from "./url.mjs";
@@ -74,8 +74,10 @@ export async function prepareTargets(filePath, db) {
  * Three policies apply in order, and each can stop a request before it is made:
  *   1. robots.txt for the URL's origin must permit it, and must be readable.
  *   2. Only one request at a time per host, spaced by the larger of
- *      `--per-host-delay` and any Crawl-delay robots.txt asks for.
- *   3. Transient failures are retried with backoff, honouring Retry-After.
+ *      `--per-host-delay` and any Crawl-delay robots.txt asks for. Every request
+ *      counts: robots.txt, the page and each retry.
+ *   3. Transient failures are retried with backoff, honouring Retry-After. The
+ *      wait is the host's: the url's slot goes to other hosts meanwhile.
  *
  * Fetching and file writes happen in parallel across hosts; database updates
  * run in the scheduler's serialized collector, so there is a single writer, and
@@ -93,6 +95,9 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     log,
   });
 
+  /** Retries made so far, for targets that have had at least one. */
+  const retries = new Map();
+
   // Urls left per origin, so an origin's robots.txt is dropped as soon as its
   // last url is recorded instead of being held for the whole run.
   const left = new Map();
@@ -105,28 +110,46 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     concurrency: config.concurrency,
     perHostDelay: config.perHostDelay,
 
-    worker: async (target) => {
+    // Each step makes at most one request: robots.txt, the page, or a retry of
+    // it. A step that needs another hands the target back to the scheduler with
+    // step.again, which paces it like any other request to the host and frees
+    // the slot while it waits.
+    worker: async (target, step) => {
       const permission = await gate.check(target.url);
+      step.hostDelay = permission.crawlDelay;
 
       if (!permission.allowed) {
-        return {
-          // Recorded as "skipped" rather than "failed": nothing went wrong, we
-          // were simply not permitted to fetch it, and a report can tell "the
-          // site said no" apart from "the site is broken".
-          entry: entryFor(target, "skipped", {
-            error: { name: "RobotsDisallowed", message: permission.reason ?? "not permitted by robots.txt" },
-          }),
-          crawlDelay: null,
-          // Only the robots.txt fetch itself, if it happened here, touched the host.
-          contacted: permission.fetched,
-        };
+        // Only the robots.txt fetch itself, if it happened in this step, touched
+        // the host.
+        step.contacted = permission.fetched;
+        // Recorded as "skipped" rather than "failed": nothing went wrong, we were
+        // simply not permitted to fetch it, and a report can tell "the site said
+        // no" apart from "the site is broken".
+        return entryFor(target, "skipped", {
+          error: { name: "RobotsDisallowed", message: permission.reason ?? "not permitted by robots.txt" },
+        });
       }
 
-      const outcome = await withRetry(() => fetchPage(target.url, config), {
-        maxRetries: config.maxRetries,
-        baseDelay: config.retryBaseDelay,
-        log: (message) => log(`${target.url}: ${message}`),
-      });
+      if (permission.fetched) {
+        // This step's request was robots.txt; the page waits for the next one.
+        step.again = 0;
+        return null;
+      }
+
+      const outcome = await fetchPage(target.url, config);
+      const retry = (retries.get(target.key) ?? 0) + 1;
+
+      if (retry <= config.maxRetries && isRetryable(outcome)) {
+        const wait = retryDelay(outcome, retry, { baseDelay: config.retryBaseDelay });
+        log(
+          `${target.url}: retry ${retry}/${config.maxRetries} in ${wait}ms after `
+          + `${outcome.error?.name ?? "failure"}: ${outcome.error?.message ?? ""}`.trimEnd(),
+        );
+        retries.set(target.key, retry);
+        step.again = wait;
+        return null;
+      }
+      retries.delete(target.key);
 
       await Promise.all([
         outcome.headers && writeFile(paths.headersFile(target.key), JSON.stringify(outcome.headers)),
@@ -134,33 +157,22 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
       ]);
 
       const { etag, lastModified } = indexedHeaderFields(outcome.headers);
-      return {
-        entry: entryFor(target, outcome.ok ? "saved" : "failed", {
-          redirectUrl: outcome.redirectUrl,
-          httpStatus: outcome.httpStatus,
-          contentType: outcome.contentType,
-          etag,
-          lastModified,
-          error: outcome.error,
-        }),
-        crawlDelay: permission.crawlDelay,
-        contacted: true,
-      };
+      return entryFor(target, outcome.ok ? "saved" : "failed", {
+        redirectUrl: outcome.redirectUrl,
+        httpStatus: outcome.httpStatus,
+        contentType: outcome.contentType,
+        etag,
+        lastModified,
+        error: outcome.error,
+      });
     },
-
-    // Lets robots.txt widen the gap for this host as soon as we learn about it.
-    delayFromResult: (result) => result.value?.crawlDelay ?? null,
-
-    // A url refused by robots.txt added no load, so it must not consume the
-    // host's rate-limit window; otherwise a mostly-disallowed site crawls at the
-    // rate limit for no reason.
-    shouldDelay: (result) => result.value?.contacted !== false,
 
     onResult: async (result, target) => {
       let entry;
       if (result.ok) {
-        entry = result.value.entry;
+        entry = result.value;
       } else {
+        retries.delete(target.key);
         const message = String(result.error?.message ?? result.error);
         log(`unexpected error for ${target.url}: ${message}`);
         entry = entryFor(target, "failed", { error: { name: "StageError", message } });

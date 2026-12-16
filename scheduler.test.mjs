@@ -141,18 +141,17 @@ test("runHostAware lets a slow host not block a fast one", async () => {
   assert.equal(order[0], "https://fast.com/1", `fast host should finish first, got ${order}`);
 });
 
-test("runHostAware applies a per-target delay override from the worker", async () => {
+test("runHostAware raises a host's delay when a step asks for it", async () => {
   const times = [];
 
   await runHostAware(targets("https://a.com/1", "https://a.com/2"), {
     concurrency: 2,
     perHostDelay: 0,
-    worker: async () => {
+    worker: async (target, step) => {
       times.push(Date.now());
       // Mimics robots.txt Crawl-delay discovered during the first request.
-      return { nextDelay: 120 };
+      step.hostDelay = 120;
     },
-    delayFromResult: (result) => result.value?.nextDelay ?? null,
   });
 
   assert.ok(times[1] - times[0] >= 100, `expected the override to apply, gap ${times[1] - times[0]}ms`);
@@ -217,8 +216,7 @@ test("runHostAware skips the delay for results that contacted nothing", async ()
   await runHostAware(targets("https://a.com/1", "https://a.com/2", "https://a.com/3"), {
     concurrency: 2,
     perHostDelay: 200,
-    worker: async () => { times.push(Date.now()); return { contacted: false }; },
-    shouldDelay: (result) => result.value?.contacted !== false,
+    worker: async (target, step) => { times.push(Date.now()); step.contacted = false; },
   });
 
   assert.equal(times.length, 3);
@@ -232,11 +230,64 @@ test("runHostAware still delays results that did contact the host", async () => 
   await runHostAware(targets("https://a.com/1", "https://a.com/2"), {
     concurrency: 2,
     perHostDelay: 120,
-    worker: async () => { times.push(Date.now()); return { contacted: true }; },
-    shouldDelay: (result) => result.value?.contacted !== false,
+    worker: async () => { times.push(Date.now()); },
   });
 
   assert.ok(times[1] - times[0] >= 100, `expected the delay to apply, gap ${times[1] - times[0]}ms`);
+});
+
+test("runHostAware runs a target again, paced, when a step asks for it", async () => {
+  const calls = [];
+  const results = [];
+
+  await runHostAware(targets("https://a.com/1", "https://a.com/2"), {
+    concurrency: 2,
+    perHostDelay: 80,
+    worker: async (target, step) => {
+      calls.push([target.url, Date.now()]);
+      // The first target needs a second request, like a page after robots.txt.
+      if (target.url.endsWith("/1") && calls.length === 1) {
+        step.again = 0;
+        return "ignored";
+      }
+      return target.url;
+    },
+    onResult: async (result) => { results.push(result.value); },
+  });
+
+  assert.deepEqual(calls.map(([url]) => url), ["https://a.com/1", "https://a.com/1", "https://a.com/2"]);
+  assert.ok(calls[1][1] - calls[0][1] >= 70, "the second request of a target is paced like any other");
+  assert.deepEqual(results, ["https://a.com/1", "https://a.com/2"]);
+});
+
+test("runHostAware frees the slot while a target waits to run again", async () => {
+  const order = [];
+
+  await runHostAware(targets("https://slow.com/1", "https://other.com/1"), {
+    concurrency: 1,
+    perHostDelay: 0,
+    worker: async (target, step) => {
+      order.push(target.url);
+      if (target.url === "https://slow.com/1" && order.length === 1) step.again = 150;
+    },
+  });
+
+  assert.deepEqual(order, ["https://slow.com/1", "https://other.com/1", "https://slow.com/1"]);
+});
+
+test("runHostAware waits for both the host delay and the requested wait", async () => {
+  const times = [];
+
+  await runHostAware(targets("https://a.com/1"), {
+    concurrency: 1,
+    perHostDelay: 20,
+    worker: async (target, step) => {
+      times.push(Date.now());
+      if (times.length === 1) step.again = 150;
+    },
+  });
+
+  assert.ok(times[1] - times[0] >= 140, `expected the longer wait, gap ${times[1] - times[0]}ms`);
 });
 
 test("runHostAware handles an empty target list", async () => {
