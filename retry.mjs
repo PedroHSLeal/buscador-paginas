@@ -1,3 +1,5 @@
+import { setTimeout as pause } from "node:timers/promises";
+
 /** Failures that a later attempt cannot fix, whatever the status code. */
 const PERMANENT_ERRORS = new Set(["UnsupportedContentType", "ResponseTooLarge"]);
 
@@ -82,7 +84,7 @@ export async function withRetry(attempt, {
   baseDelay,
   maxDelay,
   jitter,
-  sleep = defaultSleep,
+  sleep = pause,
   log,
 } = {}) {
   let outcome = await attempt();
@@ -102,8 +104,4 @@ export async function withRetry(attempt, {
   }
 
   return outcome;
-}
-
-function defaultSleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }

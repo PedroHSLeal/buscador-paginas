@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { headersToObject, sanitizeHeaders, indexedHeaderFields } from "./headers.mjs";
+import { sanitizeHeaders, indexedHeaderFields } from "./headers.mjs";
 
-test("headersToObject lowercases keys and flattens a Headers instance", () => {
-  const headers = new Headers([["Content-Type", "text/html"], ["ETag", "W/\"a\""]]);
+test("sanitizeHeaders flattens a Headers instance with lowercased names", () => {
+  const headers = new Headers([["Content-Type", "text/html"], ["ETag", "W/\"a\""], ["Set-Cookie", "a=1"]]);
 
-  assert.deepEqual(headersToObject(headers), {
+  assert.deepEqual(sanitizeHeaders(headers), {
     "content-type": "text/html",
     etag: "W/\"a\"",
   });

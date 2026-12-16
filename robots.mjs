@@ -1,5 +1,7 @@
 import robotsParser from "robots-parser";
 
+import { discard, readCapped, request, TOO_LARGE } from "./crawl.mjs";
+
 /** robots.txt files are small by design; anything larger is treated as unusable. */
 const MAX_ROBOTS_BYTES = 512 * 1024;
 
@@ -78,14 +80,10 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
 
   async function fetchRobots(origin) {
     const robotsUrl = `${origin}/robots.txt`;
-
     let response;
+
     try {
-      response = await fetch(robotsUrl, {
-        redirect: "follow",
-        signal: AbortSignal.timeout(timeout),
-        headers: { "user-agent": userAgent, accept: "text/plain" },
-      });
+      response = await request(robotsUrl, { timeout, userAgent, accept: "text/plain" });
     } catch (error) {
       log(`could not fetch ${robotsUrl} (${error.name}); skipping this host`);
       return { parser: null, reason: `could not fetch robots.txt: ${error.name}` };
@@ -95,59 +93,33 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
     // game. A 5xx means the answer exists but is unavailable, which is not the
     // same as permission.
     if (response.status >= 400 && response.status < 500) {
-      await cancel(response);
+      await discard(response);
       return { parser: robotsParser(robotsUrl, ""), reason: null };
     }
 
     if (!response.ok) {
-      await cancel(response);
+      await discard(response);
       log(`${robotsUrl} returned ${response.status}; skipping this host`);
       return { parser: null, reason: `robots.txt unavailable: HTTP ${response.status}` };
     }
 
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_ROBOTS_BYTES) {
-      await cancel(response);
-      log(`${robotsUrl} is larger than ${MAX_ROBOTS_BYTES} bytes; skipping this host`);
-      return { parser: null, reason: "robots.txt too large to trust" };
-    }
-
-    let text;
+    let bytes;
     try {
-      text = await readCapped(response);
+      bytes = await readCapped(response, MAX_ROBOTS_BYTES);
     } catch (error) {
       log(`could not read ${robotsUrl} (${error.message}); skipping this host`);
       return { parser: null, reason: `robots.txt unreadable: ${error.message}` };
     }
 
-    return { parser: robotsParser(robotsUrl, text), reason: null };
+    if (bytes === TOO_LARGE) {
+      log(`${robotsUrl} is larger than ${MAX_ROBOTS_BYTES} bytes; skipping this host`);
+      return { parser: null, reason: "robots.txt too large to trust" };
+    }
+
+    return { parser: robotsParser(robotsUrl, new TextDecoder().decode(bytes)), reason: null };
   }
 }
 
-async function readCapped(response) {
-  if (!response.body) return "";
-
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = "";
-
-  for await (const chunk of response.body) {
-    total += chunk.byteLength;
-    if (total > MAX_ROBOTS_BYTES) throw new Error("robots.txt exceeds the size limit");
-    text += decoder.decode(chunk, { stream: true });
-  }
-
-  return text + decoder.decode();
-}
-
-async function cancel(response) {
-  try {
-    await response.body?.cancel();
-  } catch {
-    // Already closed; nothing to do.
-  }
-}
-
-function deny(reason, fetched = false) {
+function deny(reason, fetched) {
   return { allowed: false, crawlDelay: null, reason, fetched };
 }

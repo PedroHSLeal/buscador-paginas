@@ -38,12 +38,15 @@ export async function prepareTargets(filePath, db) {
     const sourceUrl = line.trim();
     if (!sourceUrl) continue;
 
-    const url = normalizeUrl(sourceUrl);
-    if (!url) {
+    const normalized = normalizeUrl(sourceUrl);
+    if (!normalized) {
       unusable.push(sourceUrl);
       continue;
     }
 
+    // Most lines are already normalized. Reusing the line's string then lets
+    // url and sourceUrl share one copy, in the targets and in the database.
+    const url = normalized === sourceUrl ? sourceUrl : normalized;
     const key = urlKey(url);
 
     if (seen.has(key)) {
@@ -80,9 +83,11 @@ export async function prepareTargets(filePath, db) {
  *
  * @returns {Promise<{attempted: number, saved: number, failed: number, skipped: number}>}
  */
-export async function runCrawlStage({ targets, db, paths, config, log = console.log, robots }) {
+export async function runCrawlStage({ targets, db, paths, config, log = console.log }) {
   const report = { attempted: 0, saved: 0, failed: 0, skipped: 0 };
-  const gate = robots ?? createRobotsGate({
+  // Only the count, so the collector below does not keep the whole list alive.
+  const total = targets.length;
+  const gate = createRobotsGate({
     userAgent: config.userAgent,
     timeout: config.timeout,
     log,
@@ -92,33 +97,44 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     concurrency: config.concurrency,
     perHostDelay: config.perHostDelay,
 
-    worker: async ({ sourceUrl, url, key }) => {
-      const permission = await gate.check(url);
+    worker: async (target) => {
+      const permission = await gate.check(target.url);
 
       if (!permission.allowed) {
         return {
-          entry: skippedEntry({ sourceUrl, url }, permission.reason),
+          // Recorded as "skipped" rather than "failed": nothing went wrong, we
+          // were simply not permitted to fetch it, and a report can tell "the
+          // site said no" apart from "the site is broken".
+          entry: entryFor(target, "skipped", {
+            error: { name: "RobotsDisallowed", message: permission.reason ?? "not permitted by robots.txt" },
+          }),
           crawlDelay: null,
           // Only the robots.txt fetch itself, if it happened here, touched the host.
           contacted: permission.fetched,
         };
       }
 
-      const outcome = await withRetry(() => fetchPage(url, config), {
+      const outcome = await withRetry(() => fetchPage(target.url, config), {
         maxRetries: config.maxRetries,
         baseDelay: config.retryBaseDelay,
-        log: (message) => log(`${url}: ${message}`),
+        log: (message) => log(`${target.url}: ${message}`),
       });
 
-      if (outcome.headers) {
-        await writeFile(paths.headersFile(key), JSON.stringify(outcome.headers));
-      }
-      if (outcome.ok) {
-        await writeFile(paths.savedFile(key), outcome.html);
-      }
+      await Promise.all([
+        outcome.headers && writeFile(paths.headersFile(target.key), JSON.stringify(outcome.headers)),
+        outcome.ok && writeFile(paths.savedFile(target.key), outcome.html),
+      ]);
 
+      const { etag, lastModified } = indexedHeaderFields(outcome.headers);
       return {
-        entry: toEntry({ sourceUrl, url, outcome }),
+        entry: entryFor(target, outcome.ok ? "saved" : "failed", {
+          redirectUrl: outcome.redirectUrl,
+          httpStatus: outcome.httpStatus,
+          contentType: outcome.contentType,
+          etag,
+          lastModified,
+          error: outcome.error,
+        }),
         crawlDelay: permission.crawlDelay,
         contacted: true,
       };
@@ -133,25 +149,22 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     shouldDelay: (result) => result.value?.contacted !== false,
 
     onResult: async (result, target) => {
-      report.attempted++;
-
-      const entry = result.ok
-        ? result.value.entry
-        : failedEntry(target, {
-          name: "StageError",
-          message: String(result.error?.message ?? result.error),
-        });
-
-      if (!result.ok) {
-        log(`unexpected error for ${target.url}: ${result.error?.message ?? result.error}`);
+      let entry;
+      if (result.ok) {
+        entry = result.value.entry;
+      } else {
+        const message = String(result.error?.message ?? result.error);
+        log(`unexpected error for ${target.url}: ${message}`);
+        entry = entryFor(target, "failed", { error: { name: "StageError", message } });
       }
 
       putEntry(db, target.key, entry);
-      report[statusCounter(entry.status)]++;
+      report.attempted++;
+      report[entry.status]++;
 
       if (report.attempted % config.checkpointEvery === 0) {
         await saveDatabase(paths.db, db);
-        log(`checkpoint: ${report.attempted}/${targets.length} urls processed`);
+        log(`checkpoint: ${report.attempted}/${total} urls processed`);
       }
     },
   });
@@ -159,50 +172,7 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
   return report;
 }
 
-function statusCounter(status) {
-  if (status === "saved") return "saved";
-  if (status === "skipped") return "skipped";
-  return "failed";
-}
-
-function toEntry({ sourceUrl, url, outcome }) {
-  const { contentType, etag, lastModified } = indexedHeaderFields(outcome.headers);
-
-  return makeEntry({
-    url,
-    sourceUrl,
-    redirectUrl: outcome.redirectUrl,
-    status: outcome.ok ? "saved" : "failed",
-    httpStatus: outcome.httpStatus,
-    contentType: outcome.contentType ?? contentType,
-    etag,
-    lastModified,
-    fetchedAt: new Date().toISOString(),
-    error: outcome.error,
-  });
-}
-
-/**
- * Recorded as "skipped" rather than "failed": nothing went wrong, we were simply
- * not permitted to fetch it. Keeping it distinct means a report can tell
- * "the site said no" apart from "the site is broken".
- */
-function skippedEntry({ sourceUrl, url }, reason) {
-  return makeEntry({
-    url,
-    sourceUrl,
-    status: "skipped",
-    fetchedAt: new Date().toISOString(),
-    error: { name: "RobotsDisallowed", message: reason ?? "not permitted by robots.txt" },
-  });
-}
-
-function failedEntry({ sourceUrl, url }, error) {
-  return makeEntry({
-    url,
-    sourceUrl,
-    status: "failed",
-    fetchedAt: new Date().toISOString(),
-    error,
-  });
+/** @param {"saved"|"failed"|"skipped"} status */
+function entryFor({ sourceUrl, url }, status, fields = {}) {
+  return makeEntry({ url, sourceUrl, status, fetchedAt: new Date().toISOString(), ...fields });
 }

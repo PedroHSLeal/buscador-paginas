@@ -293,3 +293,17 @@ test("decodeHtml reads undeclared invalid utf-8 as windows-1252", () => {
   assert.equal(decodeHtml(Buffer.from("<p>coração</p>", "latin1"), "text/html"), "<p>coração</p>");
   assert.equal(decodeHtml(Buffer.from("<p>coração</p>"), "text/html"), "<p>coração</p>");
 });
+
+test("fetchPage reads a chunked body larger than its initial buffer", async () => {
+  const text = `<p>${"conteúdo ".repeat(30_000)}</p>`;
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    const bytes = Buffer.from(text);
+    for (let i = 0; i < bytes.length; i += 7_000) res.write(bytes.subarray(i, i + 7_000));
+    res.end();
+  }, async (baseUrl) => {
+    const result = await fetchPage(baseUrl, { userAgent: "test", maxBytes: 1_000_000 });
+
+    assert.equal(result.html, text);
+  });
+});

@@ -52,19 +52,8 @@ async function main() {
 
 async function crawl(config, paths) {
   const db = await loadDatabase(paths.db);
-  const { targets, unusable, duplicates, alreadyKnown } = await prepareTargets(config.file, db);
 
-  console.log(
-    `${targets.length} new urls to fetch `
-    + `(${alreadyKnown} already known, ${duplicates} duplicates, ${unusable.length} unusable, `
-    + `concurrency ${config.concurrency})`,
-  );
-
-  for (const line of unusable) {
-    console.log(`  unusable url skipped: ${line}`);
-  }
-
-  const crawled = await runCrawlStage({ targets, db, paths, config, log: console.log });
+  const crawled = await crawlNewUrls(config, paths, db);
   await saveDatabase(paths.db, db);
   console.log(
     `crawl finished: ${crawled.saved} saved, ${crawled.failed} failed, `
@@ -80,6 +69,26 @@ async function crawl(config, paths) {
     `workspace totals: ${totals.total} urls, ${totals.saved} saved, `
     + `${totals.failed} failed, ${totals.skipped} skipped, ${totals.processed} converted`,
   );
+}
+
+/**
+ * Prepares and crawls the new urls. A function of its own so the target list
+ * can be freed when the crawl ends instead of living through conversion.
+ */
+async function crawlNewUrls(config, paths, db) {
+  const { targets, unusable, duplicates, alreadyKnown } = await prepareTargets(config.file, db);
+
+  console.log(
+    `${targets.length} new urls to fetch `
+    + `(${alreadyKnown} already known, ${duplicates} duplicates, ${unusable.length} unusable, `
+    + `concurrency ${config.concurrency})`,
+  );
+
+  for (const line of unusable) {
+    console.log(`  unusable url skipped: ${line}`);
+  }
+
+  return runCrawlStage({ targets, db, paths, config });
 }
 
 /**

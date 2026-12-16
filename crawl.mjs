@@ -1,4 +1,4 @@
-import { headersToObject, sanitizeHeaders } from "./headers.mjs";
+import { sanitizeHeaders } from "./headers.mjs";
 
 /** Content types worth handing to the article extractor. */
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
@@ -25,14 +25,7 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
   let response;
 
   try {
-    response = await fetch(url, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(timeout),
-      headers: {
-        "user-agent": userAgent,
-        accept: "text/html,application/xhtml+xml",
-      },
-    });
+    response = await request(url, { timeout, userAgent, accept: "text/html,application/xhtml+xml" });
   } catch (error) {
     // Covers DNS failures, refused connections and AbortSignal.timeout, which
     // surfaces as a TimeoutError.
@@ -44,7 +37,7 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
     httpStatus: response.status,
     contentType,
     redirectUrl: response.redirected ? response.url : null,
-    headers: sanitizeHeaders(headersToObject(response.headers)),
+    headers: sanitizeHeaders(response.headers),
   };
 
   if (!response.ok) {
@@ -83,39 +76,60 @@ export async function fetchPage(url, { timeout = 30000, maxBytes = 10485760, use
   return outcome({ ...base, ok: true, html: decodeHtml(bytes, contentType) });
 }
 
-const TOO_LARGE = Symbol("too-large");
+/** One GET as every request of the crawler makes it: same redirects, timeout and user agent. */
+export function request(url, { timeout, userAgent, accept }) {
+  return fetch(url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeout),
+    headers: { "user-agent": userAgent, accept },
+  });
+}
+
+export const TOO_LARGE = Symbol("too-large");
+
+/** Starting buffer when the server does not declare a length. */
+const INITIAL_BUFFER = 64 * 1024;
 
 /**
  * Reads the body as bytes while enforcing the size limit, so an unexpectedly
  * large response can never be buffered.
  *
- * `content-length` is checked first as a cheap rejection, but it is absent on
- * chunked responses, so the streaming limit is what actually guarantees the cap.
- * Decoding waits until the whole body is in, because the charset may only be
- * declared in a <meta> tag inside it.
+ * The bytes go into one buffer, sized from `content-length` when the server
+ * sends it and doubled as needed otherwise, so a body is held about once
+ * instead of as a list of chunks plus their concatenation. `content-length` is
+ * also a cheap early rejection, but it is absent on chunked responses, so the
+ * streaming check is what actually guarantees the cap. Decoding waits until the
+ * whole body is in, because the charset may only be declared inside it.
+ *
+ * @returns {Promise<Uint8Array | typeof TOO_LARGE>}
  */
-async function readCapped(response, maxBytes) {
+export async function readCapped(response, maxBytes) {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  if (declared > maxBytes) {
     await discard(response);
     return TOO_LARGE;
   }
 
   if (!response.body) return new Uint8Array(0);
 
-  const chunks = [];
-  let total = 0;
+  let buffer = new Uint8Array(declared > 0 ? declared : Math.min(INITIAL_BUFFER, maxBytes));
+  let size = 0;
 
   for await (const chunk of response.body) {
-    total += chunk.byteLength;
-    if (total > maxBytes) {
-      // Breaking out of the async iteration cancels the stream.
-      return TOO_LARGE;
+    const needed = size + chunk.byteLength;
+    // Breaking out of the async iteration cancels the stream.
+    if (needed > maxBytes) return TOO_LARGE;
+
+    if (needed > buffer.length) {
+      const grown = new Uint8Array(Math.min(maxBytes, Math.max(needed, buffer.length * 2)));
+      grown.set(buffer.subarray(0, size));
+      buffer = grown;
     }
-    chunks.push(chunk);
+    buffer.set(chunk, size);
+    size = needed;
   }
 
-  return Buffer.concat(chunks, total);
+  return buffer.subarray(0, size);
 }
 
 /** How far into the body a <meta> charset declaration is looked for, as browsers do. */
@@ -194,7 +208,7 @@ function isHtml(contentType) {
   return HTML_TYPES.has(contentType.split(";")[0].trim().toLowerCase());
 }
 
-async function discard(response) {
+export async function discard(response) {
   try {
     await response.body?.cancel();
   } catch {
