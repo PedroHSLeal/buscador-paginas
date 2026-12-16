@@ -93,6 +93,14 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
     log,
   });
 
+  // Urls left per origin, so an origin's robots.txt is dropped as soon as its
+  // last url is recorded instead of being held for the whole run.
+  const left = new Map();
+  for (const { url } of targets) {
+    const origin = originOf(url);
+    left.set(origin, (left.get(origin) ?? 0) + 1);
+  }
+
   await runHostAware(targets, {
     concurrency: config.concurrency,
     perHostDelay: config.perHostDelay,
@@ -160,6 +168,15 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
 
       putEntry(db, target.key, entry);
       report.attempted++;
+
+      const origin = originOf(target.url);
+      const count = left.get(origin) - 1;
+      if (count > 0) {
+        left.set(origin, count);
+      } else {
+        left.delete(origin);
+        gate.forget(origin);
+      }
       report[entry.status]++;
 
       if (report.attempted % config.checkpointEvery === 0) {
@@ -170,6 +187,14 @@ export async function runCrawlStage({ targets, db, paths, config, log = console.
   });
 
   return report;
+}
+
+function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
 }
 
 /** @param {"saved"|"failed"|"skipped"} status */

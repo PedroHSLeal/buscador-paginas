@@ -212,3 +212,21 @@ test("createRobotsGate treats an oversized robots.txt as unreadable", async () =
     assert.equal(decision.allowed, false);
   });
 });
+
+test("createRobotsGate fetches robots.txt again after the origin is forgotten", async () => {
+  let fetches = 0;
+  await withServer((req, res) => {
+    if (req.url === "/robots.txt") fetches++;
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("User-agent: *\nDisallow: /private\n");
+  }, async (base) => {
+    const robots = gate(base);
+    await robots.check(`${base}/a`);
+    await robots.check(`${base}/b`);
+    robots.forget(new URL(base).origin);
+    const decision = await robots.check(`${base}/private/x`);
+
+    assert.equal(fetches, 2);
+    assert.equal(decision.allowed, false);
+  });
+});

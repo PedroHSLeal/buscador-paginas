@@ -26,8 +26,6 @@ import { setTimeout as pause } from "node:timers/promises";
  * @param {(result: {ok: boolean, value?: R}) => boolean} [options.shouldDelay]
  *   return false when a result contacted nothing, so it does not reserve the
  *   host's rate-limit window
- * @param {() => number} [options.now]
- * @param {(ms: number) => Promise<void>} [options.sleep]
  */
 export async function runHostAware(targets, {
   concurrency,
@@ -36,8 +34,6 @@ export async function runHostAware(targets, {
   onResult,
   delayFromResult,
   shouldDelay,
-  now = Date.now,
-  sleep = pause,
 } = {}) {
   if (typeof worker !== "function") {
     throw new TypeError("runHostAware requires a worker function");
@@ -76,7 +72,7 @@ export async function runHostAware(targets, {
    * host is repeatedly preferred over another.
    */
   function nextEligibleHost() {
-    const time = now();
+    const time = Date.now();
     for (let step = 0; step < hosts.length; step++) {
       const index = (cursor + step) % hosts.length;
       const host = hosts[index];
@@ -110,7 +106,7 @@ export async function runHostAware(targets, {
       // full delay on top of its own duration. A result that contacted nothing
       // added no load, so it does not reserve the window.
       if (shouldDelay?.(result) ?? true) {
-        host.readyAt = now() + host.delay;
+        host.readyAt = Date.now() + host.delay;
       }
 
       host.busy = false;
@@ -150,7 +146,7 @@ export async function runHostAware(targets, {
   function waitForProgress() {
     if (inFlight === 0) {
       const soonest = earliestReadyTime();
-      if (soonest !== null) return sleep(Math.max(0, soonest - now()));
+      if (soonest !== null) return pause(Math.max(0, soonest - Date.now()));
     }
 
     return new Promise((resolve) => {

@@ -8,7 +8,8 @@ const MAX_ROBOTS_BYTES = 512 * 1024;
 /**
  * Decides whether a URL may be fetched, according to each origin's robots.txt.
  *
- * robots.txt is fetched at most once per origin per run and held in memory only.
+ * robots.txt is fetched at most once per origin per run and held in memory only,
+ * until the caller forgets the origin.
  * It is deliberately not persisted between runs: a cached "allowed" could
  * authorise a fetch that robots.txt now forbids, and being wrong here means
  * misbehaving towards someone else's server.
@@ -24,6 +25,17 @@ export function createRobotsGate({ userAgent, timeout, log = console.log }) {
   const byOrigin = new Map();
 
   return {
+    /**
+     * Drops what is held for an origin. The caller does this once the origin
+     * has no urls left, so a run over many sites holds only the parsed
+     * robots.txt of those still being crawled.
+     *
+     * @param {string} origin
+     */
+    forget(origin) {
+      byOrigin.delete(origin);
+    },
+
     /**
      * @param {string} rawUrl
      * @returns {Promise<{allowed: boolean, crawlDelay: number|null, reason: string|null,
